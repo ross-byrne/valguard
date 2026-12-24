@@ -1,19 +1,14 @@
-//// Experimental: curried validation predicates for use with the typed field
-//// combinators in `valguard/experimental`.
+//// Experimental: predicates for use with `check` from
+//// `valguard/experimental`.
 ////
-//// Each function takes the parameters for the check (and a message) and
-//// returns a `Predicate(t)`. Composed with `field_with`, `string_field`,
-//// `int_field`, etc. as the list of validations:
+//// Each function takes the parameters for the check and the message to report,
+//// and returns a `Predicate(t)`:
 ////
 //// ```gleam
-//// use email <- ve.string_field("email", "Email is required", [
-////   ev.email_is_valid("Invalid email"),
-//// ])
+//// v.string()
+//// |> v.check(is.email_is_valid("Email is not valid"))
+//// |> v.required("Email is required")
 //// ```
-////
-//// Required-ness is NOT a predicate concern — use `string_field` / `int_field`
-//// etc. for that, and reach for the optional variants when a field can be
-//// omitted.
 
 import gleam/regexp
 import gleam/result
@@ -22,8 +17,10 @@ import gleam/time/timestamp
 import valguard/experimental.{type Predicate}
 import youid/uuid
 
+// Ends with a lookahead because `$` also matches before a final newline on
+// Erlang.
 const email_regex_pattern: String =
-  "^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
+  "^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*(?![\\s\\S])"
 
 // ================== String predicates ===================
 

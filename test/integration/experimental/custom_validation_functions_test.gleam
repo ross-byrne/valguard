@@ -17,14 +17,17 @@ pub fn custom_validation_function_passes_test() {
     dynamic.properties([
       #(dynamic.string("password"), dynamic.string("my-password")),
     ])
-  let schema = {
-    use password <- ve.string_field("password", "Password is required", [
-      cf.password_requirements,
-    ])
+  let parser = {
+    use password <- ve.field(
+      "password",
+      ve.string()
+        |> ve.check(cf.password_requirements)
+        |> ve.required("Password is required"),
+    )
     ve.success(password)
   }
 
-  assert ve.parse(schema, data, []) == Ok("my-password")
+  assert ve.parse(parser, data, []) == Ok("my-password")
 }
 
 pub fn custom_validation_function_fails_test() {
@@ -32,10 +35,13 @@ pub fn custom_validation_function_fails_test() {
     dynamic.properties([
       #(dynamic.string("password"), dynamic.string("asdf")),
     ])
-  let schema = {
-    use password <- ve.string_field("password", "Password is required", [
-      cf.password_requirements,
-    ])
+  let parser = {
+    use password <- ve.field(
+      "password",
+      ve.string()
+        |> ve.check(cf.password_requirements)
+        |> ve.required("Password is required"),
+    )
     ve.success(password)
   }
 
@@ -46,7 +52,7 @@ pub fn custom_validation_function_fails_test() {
         value: "Password must be a minimum of 8 characters",
       ),
     ])
-  assert ve.parse(schema, data, []) == expected
+  assert ve.parse(parser, data, []) == expected
 }
 
 // ================== Post-parse via ve.validate ===================
@@ -57,14 +63,17 @@ pub fn custom_multi_param_validation_function_passes_test() {
       #(dynamic.string("password"), dynamic.string("password")),
       #(dynamic.string("confirm_password"), dynamic.string("password")),
     ])
-  let schema = {
-    use password <- ve.string_field("password", "Required", [])
-    use confirm_password <- ve.string_field("confirm_password", "Required", [])
+  let parser = {
+    use password <- ve.field("password", ve.string() |> ve.required("Required"))
+    use confirm_password <- ve.field(
+      "confirm_password",
+      ve.string() |> ve.required("Required"),
+    )
     ve.success(#(password, confirm_password))
   }
 
   let actual =
-    ve.parse(schema, data, [
+    ve.parse(parser, data, [
       ve.validate("confirm_password", fn(pair: #(String, String)) {
         let #(pw, confirm) = pair
         cf.passwords_match(pw, confirm)
@@ -80,14 +89,17 @@ pub fn custom_multi_param_validation_function_fails_test() {
       #(dynamic.string("password"), dynamic.string("password")),
       #(dynamic.string("confirm_password"), dynamic.string("wrong-password")),
     ])
-  let schema = {
-    use password <- ve.string_field("password", "Required", [])
-    use confirm_password <- ve.string_field("confirm_password", "Required", [])
+  let parser = {
+    use password <- ve.field("password", ve.string() |> ve.required("Required"))
+    use confirm_password <- ve.field(
+      "confirm_password",
+      ve.string() |> ve.required("Required"),
+    )
     ve.success(#(password, confirm_password))
   }
 
   let actual =
-    ve.parse(schema, data, [
+    ve.parse(parser, data, [
       ve.validate("confirm_password", fn(pair: #(String, String)) {
         let #(pw, confirm) = pair
         cf.passwords_match(pw, confirm)
@@ -112,14 +124,17 @@ pub fn custom_validation_function_with_database_connection_passes_test() {
     dynamic.properties([
       #(dynamic.string("email"), dynamic.string("example@test.com")),
     ])
-  let schema = {
-    use email <- ve.string_field("email", "Email is required", [
-      cf.user_email_is_available(db),
-    ])
+  let parser = {
+    use email <- ve.field(
+      "email",
+      ve.string()
+        |> ve.check(cf.user_email_is_available(db))
+        |> ve.required("Email is required"),
+    )
     ve.success(email)
   }
 
-  assert ve.parse(schema, data, []) == Ok("example@test.com")
+  assert ve.parse(parser, data, []) == Ok("example@test.com")
 }
 
 pub fn custom_validation_function_with_database_connection_fails_test() {
@@ -128,14 +143,17 @@ pub fn custom_validation_function_with_database_connection_fails_test() {
     dynamic.properties([
       #(dynamic.string("email"), dynamic.string("email@taken.com")),
     ])
-  let schema = {
-    use email <- ve.string_field("email", "Email is required", [
-      cf.user_email_is_available(db),
-    ])
+  let parser = {
+    use email <- ve.field(
+      "email",
+      ve.string()
+        |> ve.check(cf.user_email_is_available(db))
+        |> ve.required("Email is required"),
+    )
     ve.success(email)
   }
 
   let expected =
     Error([ValidationError("email", "Email address is not available")])
-  assert ve.parse(schema, data, []) == expected
+  assert ve.parse(parser, data, []) == expected
 }

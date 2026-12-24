@@ -18,17 +18,20 @@ type Errors {
   ErrorValidatingParams(List(ValidationError))
 }
 
-fn login_schema() -> ve.Schema(LoginParams) {
+fn login_parser() -> ve.Parser(LoginParams) {
   let required = "This field is required"
-  use email <- ve.string_field("email", required, [
-    ev.email_is_valid("Email address is not valid"),
-  ])
-  use password <- ve.string_field("password", required, [])
+  use email <- ve.field(
+    "email",
+    ve.string()
+      |> ve.check(ev.email_is_valid("Email address is not valid"))
+      |> ve.required(required),
+  )
+  use password <- ve.field("password", ve.string() |> ve.required(required))
   ve.success(LoginParams(email, password))
 }
 
 fn validate_params(data: dynamic.Dynamic) -> Result(LoginParams, Errors) {
-  ve.parse(login_schema(), data, [])
+  ve.parse(login_parser(), data, [])
   |> result.map_error(ErrorValidatingParams)
 }
 
@@ -47,8 +50,8 @@ pub fn login_form_validates_successfully_test() {
 }
 
 pub fn login_form_is_missing_fields_test() {
-  // HTML forms submit empty values as "". string_field's required_message
-  // catches both missing keys and empty values.
+  // HTML forms submit empty values as "". `required` catches
+  // both missing keys and empty values.
   let data =
     dynamic.properties([
       #(dynamic.string("email"), dynamic.string("")),
@@ -94,7 +97,7 @@ pub fn parse_form_login_validates_successfully_test() {
   ]
 
   let actual =
-    ve.parse_form(login_schema(), form_values, [])
+    ve.parse_form(login_parser(), form_values, [])
     |> result.map_error(ErrorValidatingParams)
 
   assert actual
@@ -105,7 +108,7 @@ pub fn parse_form_login_returns_validation_errors_test() {
   let form_values = [#("email", "not an email"), #("password", "")]
 
   let actual =
-    ve.parse_form(login_schema(), form_values, [])
+    ve.parse_form(login_parser(), form_values, [])
     |> result.map_error(ErrorValidatingParams)
 
   let expected =
@@ -155,16 +158,22 @@ pub fn login_form_chain_does_not_short_circuit_test() {
       #(dynamic.string("password"), dynamic.string("qw")),
     ])
 
-  let schema = {
-    use email <- ve.string_field("email", "This field is required", [])
-    use password <- ve.string_field("password", "Password is required", [
-      ev.string_min(8, "Password must be at least 8 characters"),
-    ])
+  let parser = {
+    use email <- ve.field(
+      "email",
+      ve.string() |> ve.required("This field is required"),
+    )
+    use password <- ve.field(
+      "password",
+      ve.string()
+        |> ve.check(ev.string_min(8, "Password must be at least 8 characters"))
+        |> ve.required("Password is required"),
+    )
     ve.success(LoginParams(email, password))
   }
 
   let actual =
-    ve.parse(schema, data, [])
+    ve.parse(parser, data, [])
     |> result.map_error(ErrorValidatingParams)
 
   let expected =

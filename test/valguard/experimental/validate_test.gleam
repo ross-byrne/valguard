@@ -71,6 +71,7 @@ pub fn email_is_valid_test() {
   assert Error(msg) == ev.email_is_valid(msg)("aaaaaaa")
   assert Error(msg) == ev.email_is_valid(msg)("jim@")
   assert Error(msg) == ev.email_is_valid(msg)("jim@.com")
+  assert Error(msg) == ev.email_is_valid(msg)("test@test.com\n")
 }
 
 pub fn date_is_valid_test() {

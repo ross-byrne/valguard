@@ -4,11 +4,11 @@
 //// - A DB-backed predicate that's context-aware (different behavior for
 ////   create vs update)
 //// - Cross-field validation (phone country code + phone number interdependency)
-////   via the two-phase pattern
+////   via `validate`
 //// - Mixed validation styles: built-in `ev.*`, custom self-contained
 ////   predicates (`gender_is_valid` etc.), and a custom DB-backed predicate
 ////   that closes over context
-//// - The same schema serving both create and update by threading a
+//// - The same parser serving both create and update by threading a
 ////   `client_id: Option(Int)` parameter through
 ////
 //// Custom predicates are inlined here so the file is self-contained — in a
@@ -86,7 +86,7 @@ fn phone_number_is_valid(p: ClientParams) -> Result(Nil, String) {
 }
 
 /// Simple enum-style validators backed by hardcoded allowlists. Already match
-/// the `Predicate(String)` shape — slot into a predicate list unchanged.
+/// the `Predicate(String)` shape — pass them straight to `check`.
 fn gender_is_valid(value: String) -> Result(Nil, String) {
   case list.contains(["male", "female", "non_binary", "other"], value) {
     True -> Ok(Nil)
@@ -108,31 +108,42 @@ fn country_is_valid(value: String) -> Result(Nil, String) {
   }
 }
 
-// ================== Schema ===================
+// ================== Parser ===================
 
-fn client_schema(
+fn client_parser(
   db: Connection,
   client_id: Option(Int),
-) -> ve.Schema(ClientParams) {
+) -> ve.Parser(ClientParams) {
   let required = "This field is required"
-  use email <- ve.optional_string_field("email", [
-    ev.email_is_valid("Email address is not valid"),
-    client_email_available_for(db, client_id),
-  ])
-  use first_name <- ve.string_field("first_name", required, [
-    ev.string_not_empty(required),
-  ])
-  use last_name <- ve.optional_string_field("last_name", [])
-  use phone_alpha2 <- ve.optional_string_field("phone_alpha2", [])
-  use phone_number <- ve.optional_string_field("phone_number", [])
-  use date_of_birth <- ve.optional_string_field("date_of_birth", [
-    ev.date_is_valid("Date is not valid"),
-  ])
-  use gender <- ve.optional_string_field("gender", [gender_is_valid])
-  use pronouns <- ve.optional_string_field("pronouns", [pronoun_is_valid])
-  use country_alpha2 <- ve.optional_string_field("country_alpha2", [
-    country_is_valid,
-  ])
+  use email <- ve.field(
+    "email",
+    ve.string()
+      |> ve.check(ev.email_is_valid("Email address is not valid"))
+      |> ve.check(client_email_available_for(db, client_id))
+      |> ve.optional,
+  )
+  use first_name <- ve.field("first_name", ve.string() |> ve.required(required))
+  use last_name <- ve.field("last_name", ve.string() |> ve.optional)
+  use phone_alpha2 <- ve.field("phone_alpha2", ve.string() |> ve.optional)
+  use phone_number <- ve.field("phone_number", ve.string() |> ve.optional)
+  use date_of_birth <- ve.field(
+    "date_of_birth",
+    ve.string()
+      |> ve.check(ev.date_is_valid("Date is not valid"))
+      |> ve.optional,
+  )
+  use gender <- ve.field(
+    "gender",
+    ve.string() |> ve.check(gender_is_valid) |> ve.optional,
+  )
+  use pronouns <- ve.field(
+    "pronouns",
+    ve.string() |> ve.check(pronoun_is_valid) |> ve.optional,
+  )
+  use country_alpha2 <- ve.field(
+    "country_alpha2",
+    ve.string() |> ve.check(country_is_valid) |> ve.optional,
+  )
 
   ve.success(ClientParams(
     email:,
@@ -155,14 +166,14 @@ fn validate(
   client_id: Option(Int),
   values: List(#(String, String)),
 ) -> Result(ClientParams, Errors) {
-  ve.parse_form(client_schema(db, client_id), values, [
+  ve.parse_form(client_parser(db, client_id), values, [
     ve.validate("phone_number", phone_number_is_valid),
   ])
   |> result.map_error(ErrorValidatingParams)
 }
 
 /// Helper for building a form payload with every field. Use `""` for any
-/// field you want to omit (optional combinators treat `""` as absent).
+/// field you want to omit (`optional` treats `""` as absent).
 fn form_payload(
   email email: String,
   first_name first_name: String,
@@ -504,8 +515,8 @@ pub fn client_multiple_errors_accumulate_test() {
 }
 
 pub fn client_dynamic_input_path_test() {
-  // Same schema, but driven through ve.parse against a hand-built Dynamic
-  // (JSON-style). Demonstrates the schema is input-shape agnostic.
+  // Same parser, but driven through ve.parse against a hand-built Dynamic
+  // (JSON-style). Demonstrates the parser is input-shape agnostic.
   let db = Connection
   let data =
     dynamic.properties([
@@ -514,7 +525,7 @@ pub fn client_dynamic_input_path_test() {
     ])
 
   let actual =
-    ve.parse(client_schema(db, None), data, [])
+    ve.parse(client_parser(db, None), data, [])
     |> result.map_error(ErrorValidatingParams)
 
   assert actual

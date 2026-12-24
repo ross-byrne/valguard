@@ -47,6 +47,44 @@ fn validate_params(params: LoginParams) -> Result(Nil, Errors) {
 }
 ```
 
+### Parsing and validating together (experimental)
+
+`valguard/experimental` parses raw input and validates it in one pass, returning
+either the typed value or an error for every field that failed. Its API may
+still change.
+
+```gleam
+import gleam/option.{type Option}
+import valguard/experimental as v
+import valguard/experimental/validate as is
+
+type SignupParams {
+  SignupParams(email: String, age: Option(Int))
+}
+
+fn signup_parser() -> v.Parser(SignupParams) {
+  use email <- v.field(
+    "email",
+    v.string()
+      |> v.check(is.email_is_valid("Email address is not valid"))
+      |> v.required("This field is required"),
+  )
+  use age <- v.field(
+    "age",
+    v.int("Must be a whole number")
+      |> v.check(is.int_min(18, "Must be 18 or over"))
+      |> v.optional,
+  )
+  v.success(SignupParams(email:, age:))
+}
+
+// Form values, such as Wisp's `FormData.values`
+v.parse_form(signup_parser(), values, [])
+
+// Or a decoded JSON body
+v.parse(signup_parser(), json, [])
+```
+
 ## Goals
 
 - Perform exhaustive param validation for good form validation UX. Don't just stop on the first error

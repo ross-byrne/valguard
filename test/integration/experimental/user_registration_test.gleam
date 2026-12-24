@@ -25,24 +25,26 @@ type Errors {
   ErrorValidatingParams(List(ValidationError))
 }
 
-fn register_schema() -> ve.Schema(RegisterParams) {
+fn register_parser() -> ve.Parser(RegisterParams) {
   let required = "This field is required"
-  use first_name <- ve.string_field("first_name", required, [])
-  use last_name <- ve.string_field("last_name", required, [])
-  use email <- ve.string_field("email", required, [
-    ev.email_is_valid("Email address is not valid"),
-  ])
-  use password <- ve.string_field("password", required, [
-    ev.string_min(8, "Password must be a minimum of 8 characters"),
-  ])
-  use confirm_password <- ve.string_field("confirm_password", required, [
-    fn(value: String) -> Result(Nil, String) {
-      case value == password {
-        True -> Ok(Nil)
-        False -> Error("Password & Confirm Password must match")
-      }
-    },
-  ])
+  use first_name <- ve.field("first_name", ve.string() |> ve.required(required))
+  use last_name <- ve.field("last_name", ve.string() |> ve.required(required))
+  use email <- ve.field(
+    "email",
+    ve.string()
+      |> ve.check(ev.email_is_valid("Email address is not valid"))
+      |> ve.required(required),
+  )
+  use password <- ve.field(
+    "password",
+    ve.string()
+      |> ve.check(ev.string_min(8, "Password must be a minimum of 8 characters"))
+      |> ve.required(required),
+  )
+  use confirm_password <- ve.field(
+    "confirm_password",
+    ve.string() |> ve.required(required),
+  )
   ve.success(RegisterParams(
     first_name,
     last_name,
@@ -52,8 +54,17 @@ fn register_schema() -> ve.Schema(RegisterParams) {
   ))
 }
 
+fn passwords_match(params: RegisterParams) -> Result(Nil, String) {
+  case params.password == params.confirm_password {
+    True -> Ok(Nil)
+    False -> Error("Password & Confirm Password must match")
+  }
+}
+
 fn validate_params(data: dynamic.Dynamic) -> Result(RegisterParams, Errors) {
-  ve.parse(register_schema(), data, [])
+  ve.parse(register_parser(), data, [
+    ve.validate("confirm_password", passwords_match),
+  ])
   |> result.map_error(ErrorValidatingParams)
 }
 
@@ -192,7 +203,9 @@ fn form_payload(
 fn validate_form_params(
   values: List(#(String, String)),
 ) -> Result(RegisterParams, Errors) {
-  ve.parse_form(register_schema(), values, [])
+  ve.parse_form(register_parser(), values, [
+    ve.validate("confirm_password", passwords_match),
+  ])
   |> result.map_error(ErrorValidatingParams)
 }
 
