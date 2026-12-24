@@ -5,12 +5,6 @@ import gleam/time/timestamp
 import valguard/internal/utils
 import youid/uuid
 
-/// Regex for validating emails. Used by HTML5 email input type
-///
-/// See spec: https://html.spec.whatwg.org/multipage/input.html#valid-e-mail-address
-const email_regex_pattern: String =
-  "^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
-
 /// Requires a int to be less than or greater than 0 to be considered required
 pub fn int_required(
   value: Int,
@@ -218,7 +212,7 @@ pub fn email_is_valid(
   message message: String,
 ) -> Result(Nil, String) {
   use re <- result.try(
-    regexp.from_string(email_regex_pattern)
+    regexp.from_string(utils.email_regex_pattern)
     |> result.replace_error(message),
   )
 
