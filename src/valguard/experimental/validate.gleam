@@ -9,17 +9,17 @@
 //// |> v.check(is.email_is_valid("Email is not valid"))
 //// |> v.required("Email is required")
 //// ```
+////
+//// The `uuid_v*` predicates are stricter than those in `valguard/validate`.
+//// They insist on the usual 8-4-4-4-12 layout, so they reject UUIDs with missing
+//// or misplaced dashes, a `urn:uuid:` prefix, or an invalid variant.
 
 import gleam/regexp
 import gleam/result
 import gleam/string
 import gleam/time/timestamp
 import valguard/experimental.{type Predicate}
-
-// Ends with a lookahead because `$` also matches before a final newline on
-// Erlang.
-const email_regex_pattern: String =
-  "^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*(?![\\s\\S])"
+import valguard/internal/utils
 
 // ================== String predicates ===================
 
@@ -104,7 +104,7 @@ pub fn string_contains(
 /// Fails if the string is not a valid email address.
 pub fn email_is_valid(message: String) -> Predicate(String) {
   fn(value: String) -> Result(Nil, String) {
-    check_regex(value, email_regex_pattern, message)
+    check_regex(value, utils.email_regex_pattern, message)
   }
 }
 

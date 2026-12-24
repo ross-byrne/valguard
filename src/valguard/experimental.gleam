@@ -26,9 +26,19 @@
 //// v.parse_form(signup_parser(), form.values)
 //// ```
 ////
-//// Each field reports its first error only, but every field is reported unless
-//// `field_then` stops early. Errors inside nested objects and lists have dotted
-//// keys, such as `address.city` or `tags.1`.
+//// Each field reports its first error only, but later fields are still checked
+//// after a failure. The exceptions are:
+////
+//// - `field_then` stops at a failure, because the later fields depend on it.
+//// - `check_field` runs only once its object has passed, so a failed one hides
+////   any added after it. Give each rule its own `group` to report them all.
+//// - Some recursive or very large objects stop the check early, as described
+////   on `field`.
+//// - Input nested too deeply stops the parse, as described on `parse`.
+////
+//// A missing nested object is one error, not one for each of its fields. Errors
+//// inside nested objects and lists have dotted keys, such as `address.city` or
+//// `tags.1`.
 ////
 //// `string`, `checkbox`, `list` and objects have a fixed error message for
 //// unexpected input. `string` and objects also report it for missing input,
@@ -287,10 +297,17 @@ pub fn string() -> Parser(String) {
 /// Parse a whole number, from either a number or text such as `"42"`.
 /// Whitespace around text is ignored.
 ///
+/// JSON numbers such as `42.0` and `1e3` are whole numbers too. They are
+/// accepted up to ±9007199254740991, as larger ones may have been rounded.
+/// Text must be digits only, with an optional sign.
+///
 /// On JavaScript, numbers beyond ±9007199254740991 are rejected because they
 /// cannot be stored exactly. Erlang has no limit.
 pub fn int(message: String) -> Parser(Int) {
-  decode.one_of(decode.int, [text_decoder(0, int.parse)])
+  decode.one_of(decode.int, [
+    decode.then(decode.float, whole_number_decoder),
+    text_decoder(0, int.parse),
+  ])
   |> decode.then(fn(value) {
     case is_exact_int(value) {
       True -> decode.success(value)
@@ -375,6 +392,10 @@ pub fn checkbox() -> Parser(Bool) {
 /// Errors have the index of the item in their key. Blank form values are
 /// ignored, so they are not counted. That includes values of only whitespace if
 /// the item parser ignores whitespace, as `int` and `trim` do.
+///
+/// Every error of every item is reported, however long the list is. For
+/// untrusted input, limit the size of the request body, or a long list of
+/// invalid items can make the errors many times larger than the request.
 pub fn list(of parser: Parser(t)) -> Parser(List(t)) {
   let run = fn(input) {
     let parse_items = parse_items(_, parser, 0, [], [])
@@ -479,6 +500,10 @@ pub fn check(parser: Parser(t), predicate: Predicate(t)) -> Parser(t) {
 ///
 /// Like `check`, it runs only if the whole object has passed so far. To run it
 /// even when unrelated fields fail, put the fields it needs in a `group`.
+///
+/// This also means that if one `check_field` fails, any added after it are not
+/// run. To report several rules at once, give each its own `group`. A field may
+/// be read in more than one group, but if it fails, each group reports it.
 pub fn check_field(
   parser: Parser(t),
   name: String,
@@ -896,6 +921,18 @@ fn add_missing_digits(text: String) -> String {
       }
   }
   sign <> digits <> exponent
+}
+
+/// Erlang decodes JSON numbers such as `42.0` as floats, while JavaScript does
+/// not tell them apart from `42`. Floats beyond this range may have been rounded.
+fn whole_number_decoder(value: Float) -> Decoder(Int) {
+  let max = 9_007_199_254_740_991.0
+  let is_whole =
+    value >=. -1.0 *. max && value <=. max && float.floor(value) == value
+  case is_whole {
+    True -> decode.success(float.truncate(value))
+    False -> decode.failure(0, "")
+  }
 }
 
 fn finite_decoder(value: Float) -> Decoder(Float) {

@@ -12,8 +12,7 @@
 ////   `client_id: Option(Int)` parameter through
 ////
 //// Custom predicates are inlined here so the file is self-contained — in a
-//// real project they'd live in a shared module (mirroring timestack's
-//// `src/app/utils/validate.gleam`).
+//// real project they'd live in a shared module.
 
 import gleam/dynamic
 import gleam/list

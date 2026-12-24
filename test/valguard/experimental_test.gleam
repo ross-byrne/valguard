@@ -140,6 +140,28 @@ pub fn int_test() {
   assert parse_form_x(parser, ["abc"]) == x_error("Not an int")
 }
 
+pub fn int_accepts_whole_json_floats_test() {
+  let parser = v.int("Not an int")
+  assert parse_x(parser, "{\"x\":42.0}") == Ok(42)
+  assert parse_x(parser, "{\"x\":-42.0}") == Ok(-42)
+  assert parse_x(parser, "{\"x\":0.0}") == Ok(0)
+  assert parse_x(parser, "{\"x\":1.0e3}") == Ok(1000)
+  assert parse_x(parser, "{\"x\":1e3}") == Ok(1000)
+  assert parse_x(parser, "{\"x\":9007199254740991.0}")
+    == Ok(9_007_199_254_740_991)
+  assert parse_x(parser, "{\"x\":-9007199254740991.0}")
+    == Ok(-9_007_199_254_740_991)
+}
+
+pub fn int_rejects_other_json_floats_test() {
+  use number <- list.each([
+    "42.5", "-0.5", "1.0e-3", "9007199254740993.0", "-9007199254740993.0",
+    "1.0e300",
+  ])
+  assert parse_x(v.int("Not an int"), "{\"x\":" <> number <> "}")
+    == x_error("Not an int")
+}
+
 pub fn required_int_distinguishes_missing_from_malformed_test() {
   let parser = v.int("Not an int") |> v.required("Required")
   assert parse_form_x(parser, []) == x_error("Required")
@@ -1112,4 +1134,24 @@ pub fn groups_keep_every_error_without_a_field_test() {
   }
   assert v.parse_form(parser, [#("x", "a"), #("y", "b")])
     == Error([ValidationError("", "Bad x"), ValidationError("", "Bad y")])
+}
+
+pub fn each_check_field_reports_when_in_its_own_group_test() {
+  let rule = fn(name) {
+    v.field(name, v.string(), v.success)
+    |> v.check_field(name, fn(_) { Error("Bad " <> name) })
+  }
+  let grouped = {
+    use a <- v.group(rule("a"))
+    use b <- v.group(rule("b"))
+    v.success(#(a, b))
+  }
+  let chained =
+    v.success(Nil)
+    |> v.check_field("a", fn(_) { Error("Bad a") })
+    |> v.check_field("b", fn(_) { Error("Bad b") })
+  let values = [#("a", "1"), #("b", "2")]
+  assert v.parse_form(grouped, values)
+    == Error([ValidationError("a", "Bad a"), ValidationError("b", "Bad b")])
+  assert v.parse_form(chained, values) == Error([ValidationError("a", "Bad a")])
 }
