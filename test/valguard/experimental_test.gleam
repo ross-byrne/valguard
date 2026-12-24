@@ -1,9 +1,15 @@
+import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
+import gleam/int
 import gleam/json
+import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/string
-import valguard.{ValidationError}
+import gleam/time/duration
+import gleam/time/timestamp
+import valguard.{type ValidationError, ValidationError}
 import valguard/experimental as v
 import valguard/experimental/validate as is
 
@@ -43,6 +49,11 @@ fn list_to_form(values: List(String)) -> List(#(String, String)) {
 
 fn x_error(message: String) {
   Error([ValidationError("x", message)])
+}
+
+/// Whole floats are written without a decimal point on JavaScript only.
+fn is_javascript() -> Bool {
+  json.to_string(json.float(1.0)) == "1"
 }
 
 /// A predicate that must never be reached.
@@ -93,6 +104,31 @@ pub fn blank_text_is_required_with_a_check_between_test() {
     == x_error("Required")
 }
 
+pub fn trim_removes_the_same_characters_as_the_standard_library_test() {
+  let parser = v.string() |> v.trim
+  let each = [
+    " ", "\t", "\n", "\u{000B}", "\f", "\r", "\r\n", "\u{0085}", "\u{200E}",
+    "\u{200F}", "\u{2028}", "\u{2029}", "\u{00A0}", "\u{2003}", "\u{FEFF}",
+    "\u{0000}", "👍",
+  ]
+  use space <- list.each(each)
+  let text = space <> space <> "a" <> space <> "b" <> space <> space
+  assert parse_form_x(parser, [text]) == Ok(string.trim(text))
+}
+
+/// Trimming used to take quadratic time on JavaScript: well over 10 seconds for
+/// this text, instead of a few milliseconds.
+pub fn long_run_of_whitespace_is_parsed_quickly_test() {
+  let text = "a" <> string.repeat(" ", 100_000) <> "a"
+  let start = timestamp.system_time()
+  assert parse_form_x(v.string() |> v.trim |> v.required("Required"), [text])
+    == Ok(text)
+  assert parse_form_x(v.int("Not an int") |> v.optional, [text])
+    == x_error("Not an int")
+  let taken = timestamp.difference(start, timestamp.system_time())
+  assert duration.compare(taken, duration.seconds(5)) == order.Lt
+}
+
 // ================== int ===================
 
 pub fn int_test() {
@@ -110,6 +146,31 @@ pub fn required_int_distinguishes_missing_from_malformed_test() {
   assert parse_form_x(parser, [""]) == x_error("Required")
   assert parse_form_x(parser, [" "]) == x_error("Required")
   assert parse_form_x(parser, ["abc"]) == x_error("Not an int")
+}
+
+pub fn int_accepts_the_whole_safe_range_test() {
+  let parser = v.int("Not an int")
+  let max = 9_007_199_254_740_991
+  assert parse_form_x(parser, ["9007199254740991"]) == Ok(max)
+  assert parse_form_x(parser, ["+0009007199254740991"]) == Ok(max)
+  assert parse_form_x(parser, ["-9007199254740991"]) == Ok(-max)
+  assert parse_x(parser, "{\"x\":9007199254740991}") == Ok(max)
+  assert parse_x(parser, "{\"x\":-9007199254740991}") == Ok(-max)
+}
+
+pub fn int_is_never_rounded_test() {
+  let parser =
+    v.int("Not an int") |> v.try_map("", fn(x) { Ok(int.to_string(x)) })
+  use digits <- list.each([
+    "9007199254740992", "9007199254740993", "-9007199254740993",
+    "123456789012345678901234567890",
+  ])
+  let expected = case is_javascript() {
+    True -> x_error("Not an int")
+    False -> Ok(digits)
+  }
+  assert parse_form_x(parser, [digits]) == expected
+  assert parse_x(parser, "{\"x\":" <> digits <> "}") == expected
 }
 
 // ================== float ===================
@@ -140,6 +201,65 @@ pub fn float_rejects_numbers_out_of_range_test() {
   assert parse_form_x(parser, [digits]) == x_error("Not a number")
   assert parse_x(parser, "{\"x\":" <> digits <> "}") == x_error("Not a number")
   assert parse_form_x(parser, ["1.5e400"]) == x_error("Not a number")
+}
+
+/// The largest float, which is 2^1024 - 2^971.
+const largest_float = "17976931348623157081452742373170435679807056752584499659891747680315"
+  <> "72607800285387605895586327668781715404589535143824642343213268894641"
+  <> "82768467546703537516986049910576551282076245490090389328944075868508"
+  <> "45513394230458323690322294816580855933212334827479782620414472316873"
+  <> "8177180919299881250404026184124858368"
+
+/// 2^1024 - 2^970 - 1, the largest int that rounds down to the largest float.
+const largest_rounded_down = "17976931348623158079372897140530341507993413271003782693617377898044"
+  <> "49682927647509466490179775872070963302864166928879109465555478519404"
+  <> "02630657488671505820681908902000708383676273854845817711531764475730"
+  <> "27006985557136695962284291481986083493647529271907416844436551070434"
+  <> "2711559699508093042880177904174497791"
+
+/// 2^1024 - 2^970, the smallest int that is too big for a float.
+const smallest_too_big = "17976931348623158079372897140530341507993413271003782693617377898044"
+  <> "49682927647509466490179775872070963302864166928879109465555478519404"
+  <> "02630657488671505820681908902000708383676273854845817711531764475730"
+  <> "27006985557136695962284291481986083493647529271907416844436551070434"
+  <> "2711559699508093042880177904174497792"
+
+/// 2^1024.
+const power_too_big = "17976931348623159077293051907890247336179769789423065727343008115773"
+  <> "26758055009631327084773224075360211201138798713933576587897688144166"
+  <> "22492847430639474124377767893424865485276302219601246094119453082952"
+  <> "08500576883815068234246288147391311054082723716335051068458629823994"
+  <> "7245938479716304835356329624224137216"
+
+pub fn float_range_is_exact_for_whole_numbers_test() {
+  let parser = v.float("Not a number")
+  let max = 1.7976931348623157e308
+  list.each([largest_float, largest_rounded_down], fn(digits) {
+    assert parse_x(parser, "{\"x\":" <> digits <> "}") == Ok(max)
+    assert parse_x(parser, "{\"x\":-" <> digits <> "}") == Ok(0.0 -. max)
+    assert parse_form_x(parser, [digits]) == Ok(max)
+    assert parse_form_x(parser, ["-" <> digits]) == Ok(0.0 -. max)
+  })
+  list.each([smallest_too_big, power_too_big], fn(digits) {
+    let error = x_error("Not a number")
+    assert parse_x(parser, "{\"x\":" <> digits <> "}") == error
+    assert parse_x(parser, "{\"x\":-" <> digits <> "}") == error
+    assert parse_form_x(parser, [digits]) == error
+    assert parse_form_x(parser, ["-" <> digits]) == error
+  })
+}
+
+/// Turning this int into text takes about 15 seconds on Erlang.
+pub fn float_rejects_huge_whole_numbers_quickly_test() {
+  let digits = string.repeat("9", 800_000)
+  let positive = json("{\"x\":" <> digits <> "}")
+  let negative = json("{\"x\":-" <> digits <> "}")
+  let parser = only_x(v.float("Not a number"))
+  let start = timestamp.system_time()
+  assert v.parse(parser, positive) == x_error("Not a number")
+  assert v.parse(parser, negative) == x_error("Not a number")
+  let taken = timestamp.difference(start, timestamp.system_time())
+  assert duration.compare(taken, duration.seconds(5)) == order.Lt
 }
 
 pub fn blank_float_and_bool_are_absent_test() {
@@ -204,6 +324,15 @@ pub fn checkbox_must_be_ticked_test() {
 
 pub fn checkbox_with_hidden_fallback_input_test() {
   assert parse_form_x(v.checkbox(), ["0", "1"]) == Ok(True)
+}
+
+pub fn checkbox_does_not_depend_on_the_order_of_values_test() {
+  assert parse_form_x(v.checkbox(), ["1", "0"]) == Ok(True)
+  assert parse_form_x(v.checkbox(), ["on", " "]) == Ok(True)
+  assert parse_form_x(v.checkbox(), ["0", "0"]) == Ok(False)
+  let error = x_error("Must be true or false")
+  assert parse_form_x(v.checkbox(), ["maybe", "1"]) == error
+  assert parse_form_x(v.checkbox(), ["1", "maybe"]) == error
 }
 
 // ================== from_decoder ===================
@@ -347,6 +476,31 @@ pub fn repeated_form_key_uses_last_value_test() {
   assert parse_form_x(v.string(), ["a", "b"]) == Ok("b")
 }
 
+pub fn whitespace_does_not_replace_a_form_value_test() {
+  assert parse_form_x(v.int("Bad") |> v.required("Required"), ["5", " "])
+    == Ok(5)
+  assert parse_form_x(v.int("Bad") |> v.optional, ["5", " "]) == Ok(Some(5))
+  assert parse_form_x(v.float("Bad"), ["1.5", " "]) == Ok(1.5)
+  assert parse_form_x(v.bool("Bad"), ["on", " "]) == Ok(True)
+  let text = v.string() |> v.required("Required") |> v.trim
+  assert parse_form_x(text, [" a ", " "]) == Ok("a")
+  assert parse_form_x(plan_parser(), ["pro", " "]) == Ok(Pro)
+}
+
+pub fn whitespace_form_values_are_not_list_items_test() {
+  let parser = v.list(v.string() |> v.trim)
+  assert parse_form_x(parser, ["a", " ", "b"]) == Ok(["a", "b"])
+  assert parse_form_x(parser, [" "]) == Ok([])
+  assert parse_form_x(parser |> v.required("Pick one"), [" "])
+    == x_error("Pick one")
+  assert parse_form_x(v.list(v.int("Bad")), ["1", " "]) == Ok([1])
+}
+
+pub fn whitespace_is_kept_without_trim_test() {
+  assert parse_form_x(v.string(), ["a", " "]) == Ok(" ")
+  assert parse_form_x(v.list(v.string()), ["a", " "]) == Ok(["a", " "])
+}
+
 // ================== field ===================
 
 pub fn field_reports_every_field_test() {
@@ -385,13 +539,57 @@ pub fn value_that_failed_a_check_reaches_next_test() {
   let form = [#("x", "a")]
   assert v.parse_form(v.field("x", failing, show), form) == expected
   assert v.parse_form(v.group(only_x(failing), show), form) == expected
+}
 
-  let stopping = {
-    use x <- v.field_then("x", failing)
-    assert x == "a"
-    v.success(x)
+pub fn field_then_does_not_call_next_on_failure_test() {
+  let parser = {
+    use _ <- v.field_then("x", v.string() |> v.check(fn(_) { Error("Bad") }))
+    panic as "next should not have been called"
   }
-  assert v.parse_form(stopping, form) == x_error("Bad")
+  assert v.parse_form(parser, [#("x", "a")]) == x_error("Bad")
+  assert v.parse_form(parser, []) == x_error("Must be a string")
+  assert v.parse(parser, json("1"))
+    == Error([ValidationError("", "Must be an object")])
+}
+
+const inherited_names = ["constructor", "toString", "valueOf", "__proto__"]
+
+/// JavaScript objects have these even if the input does not.
+pub fn inherited_javascript_properties_are_missing_test() {
+  use name <- list.each(inherited_names)
+  let data = json("{}")
+  let optional = v.field(name, v.string() |> v.optional, v.success)
+  let required = v.field(name, v.string() |> v.required("Required"), v.success)
+  assert v.parse(optional, data) == Ok(None)
+  assert v.parse(required, data) == Error([ValidationError(name, "Required")])
+  assert v.parse_form(optional, []) == Ok(None)
+}
+
+pub fn fields_named_like_javascript_properties_test() {
+  use name <- list.each(inherited_names)
+  let parser = v.field(name, v.string(), v.success)
+  let dict = dynamic.properties([#(dynamic.string(name), dynamic.string("a"))])
+  assert v.parse(parser, json("{\"" <> name <> "\":\"a\"}")) == Ok("a")
+  assert v.parse(parser, dict) == Ok("a")
+  assert v.parse_form(parser, [#(name, "a")]) == Ok("a")
+}
+
+@external(javascript, "./experimental_test_ffi.mjs", "null_prototype_object")
+fn null_prototype_object(name: String, value: String) -> Dynamic {
+  dynamic.properties([#(dynamic.string(name), dynamic.string(value))])
+}
+
+@external(javascript, "./experimental_test_ffi.mjs", "js_map")
+fn js_map(name: String, value: String) -> Dynamic {
+  dynamic.properties([#(dynamic.string(name), dynamic.string(value))])
+}
+
+pub fn other_javascript_objects_test() {
+  use to_object <- list.each([null_prototype_object, js_map])
+  let parser = fn(name) { v.field(name, v.string() |> v.optional, v.success) }
+  use name <- list.each(["x", ..inherited_names])
+  assert v.parse(parser(name), to_object(name, "a")) == Ok(Some("a"))
+  assert v.parse(parser(name), to_object("other", "a")) == Ok(None)
 }
 
 // ================== Nested objects ===================
@@ -456,6 +654,141 @@ pub fn recursive_parser_test() {
     ])
 }
 
+// ================== Deeply nested input ===================
+
+const too_deep = "Must not be nested more than 64 levels deep"
+
+/// A tree of `levels` objects. Each is in the "children" list of the one before,
+/// so it is nested twice as many levels deep, less one if the last has no list.
+fn tree_json(levels: Int, last: String) -> Dynamic {
+  json(
+    string.repeat("{\"name\":\"a\",\"children\":[", levels - 1)
+    <> last
+    <> string.repeat("]}", levels - 1),
+  )
+}
+
+fn tree_depth(tree: Tree) -> Int {
+  case tree.children {
+    [child, ..] -> 1 + tree_depth(child)
+    [] -> 1
+  }
+}
+
+pub fn nesting_limit_test() {
+  let assert Ok(tree) =
+    v.parse(tree_parser(), tree_json(32, "{\"name\":\"b\"}"))
+  assert tree_depth(tree) == 32
+  // Exactly 64 levels: the last one is a list
+  let last = "{\"name\":\"b\",\"children\":[]}"
+  let assert Ok(tree) = v.parse(tree_parser(), tree_json(32, last))
+  assert tree_depth(tree) == 32
+  let key = string.repeat("children.0.", 31) <> "children.0"
+  let error = Error([ValidationError(key, too_deep)])
+  assert v.parse(tree_parser(), tree_json(33, "{\"name\":\"b\"}")) == error
+  assert v.parse(tree_parser(), tree_json(5000, "{}")) == error
+}
+
+pub fn nested_values_that_are_not_objects_are_reported_as_usual_test() {
+  // The value is inside 64 levels, but is not one itself
+  let assert Error([error]) = v.parse(tree_parser(), tree_json(33, "1"))
+  assert error.value == "Must be an object"
+}
+
+/// JSON objects nested in the field "of".
+fn linked_json(levels: Int) -> Dynamic {
+  json(
+    string.repeat("{\"kind\":\"a\",\"of\":", levels - 1)
+    <> "{\"kind\":\"a\"}"
+    <> string.repeat("}", levels - 1),
+  )
+}
+
+fn linked_parser(
+  modify: fn(v.Parser(Int)) -> v.Parser(Option(Int)),
+) -> v.Parser(Int) {
+  use _ <- v.field_then("kind", v.string())
+  use of <- v.field("of", modify(linked_parser(modify)))
+  v.success(1 + option.unwrap(of, 0))
+}
+
+fn pass(_value: t) -> Result(Nil, String) {
+  Ok(Nil)
+}
+
+pub fn nesting_limit_with_modifiers_test() {
+  let modifiers = [
+    v.optional,
+    fn(parser) { v.optional(parser) |> v.check(pass) },
+    fn(parser) { v.group(parser, v.success) |> v.check(pass) |> v.optional },
+    fn(parser) {
+      v.group(
+        v.group(parser |> v.check_field("kind", pass), v.success),
+        v.success,
+      )
+      |> v.required("Required")
+      |> v.optional
+      |> v.try_map(None, Ok)
+    },
+  ]
+  use modify <- list.each(modifiers)
+  let parser = linked_parser(modify)
+  assert v.parse(parser, linked_json(63)) == Ok(63)
+  assert v.parse(parser, linked_json(64)) == Ok(64)
+  let key = string.repeat("of.", 63) <> "of"
+  let error = Error([ValidationError(key, too_deep)])
+  assert v.parse(parser, linked_json(65)) == error
+  assert v.parse(parser, linked_json(5000)) == error
+}
+
+pub fn parsing_stops_at_input_that_is_nested_too_deeply_test() {
+  let parser = {
+    use _ <- v.field("before", v.int("Bad before"))
+    use _ <- v.field("trees", v.list(tree_parser()))
+    use _ <- v.field("after", v.string() |> v.check(unreachable))
+    v.success(Nil)
+  }
+  let deep = string.repeat("{\"name\":\"a\",\"children\":[", 60)
+  let data =
+    "{\"after\":\"a\",\"trees\":[{},"
+    <> deep
+    <> string.repeat("]}", 60)
+    <> ",{}]}"
+  let assert Error([before, first_tree, deep]) = v.parse(parser, json(data))
+  assert before == ValidationError("before", "Bad before")
+  assert first_tree == ValidationError("trees.0.name", "Name required")
+  assert deep.value == too_deep
+}
+
+pub fn deep_input_that_is_not_parsed_is_ignored_test() {
+  let deep = string.repeat("[", 500) <> string.repeat("]", 500)
+  let data = json("{\"x\":\"a\",\"other\":" <> deep <> "}")
+  assert v.parse(only_x(v.string()), data) == Ok("a")
+}
+
+pub fn long_lists_are_not_nested_test() {
+  let items = string.repeat("{\"name\":\"a\"},", 20_000) <> "{\"name\":\"a\"}"
+  let assert Ok(trees) =
+    parse_x(v.list(tree_parser()), "{\"x\":[" <> items <> "]}")
+  assert list.length(trees) == 20_001
+}
+
+fn many_fields_parser(count: Int, sum: Int) -> v.Parser(Int) {
+  use <- bool.guard(count == 0, v.success(sum))
+  use value <- v.field("f" <> int.to_string(count), v.int("Bad"))
+  many_fields_parser(count - 1, sum + value)
+}
+
+pub fn many_fields_are_not_nested_test() {
+  let count = 20_000
+  let form =
+    list.repeat(Nil, count)
+    |> list.index_map(fn(_, index) { #("f" <> int.to_string(index + 1), "1") })
+  assert v.parse_form(many_fields_parser(count, 0), form) == Ok(count)
+  let assert Error(errors) = v.parse_form(many_fields_parser(count, 0), [])
+  assert list.length(errors) == count
+}
+
 // ================== field_then ===================
 
 fn contact_parser() -> v.Parser(String) {
@@ -500,6 +833,160 @@ pub fn field_then_does_not_run_later_checks_on_failure_test() {
   }
   assert v.parse_form(parser, [#("b", "present")])
     == Error([ValidationError("a", "A required")])
+}
+
+pub fn fields_after_an_object_with_field_then_are_checked_test() {
+  let parser = {
+    use x <- v.field("x", contact_parser() |> v.required("Required"))
+    use y <- v.field("y", v.int("Bad y"))
+    v.success(#(x, y))
+  }
+  let y_error = ValidationError("y", "Bad y")
+  assert v.parse(parser, json("{}"))
+    == Error([ValidationError("x", "Required"), y_error])
+  assert v.parse(parser, json("{\"x\":1}"))
+    == Error([ValidationError("x", "Must be an object"), y_error])
+  assert v.parse(parser, json("{\"x\":{\"id\":1}}"))
+    == Error([ValidationError("x.kind", "Kind required"), y_error])
+}
+
+/// An object with `length` chained `field_then` calls and a final field.
+fn chain_parser(length: Int) -> v.Parser(String) {
+  case length {
+    0 -> v.field("end", v.string(), v.success)
+    _ -> {
+      use _ <- v.field_then("f" <> int.to_string(length), v.string())
+      chain_parser(length - 1)
+    }
+  }
+}
+
+/// Parse an object with a required "x" that is missing, and a bad "y".
+fn keys_after_missing_x(parser: v.Parser(t)) -> List(String) {
+  let parser = {
+    use x <- v.field("x", parser |> v.required("Required"))
+    use y <- v.field("y", v.int("Bad y"))
+    v.success(#(x, y))
+  }
+  v.parse(parser, json("{}")) |> error_keys
+}
+
+pub fn fields_after_a_long_field_then_chain_are_checked_test() {
+  use length <- list.each([19, 20, 21, 900])
+  assert keys_after_missing_x(chain_parser(length)) == ["x", "y"]
+}
+
+/// Asks for another field of the same object until one says to stop.
+fn endless_chain_parser(index: Int) -> v.Parser(Int) {
+  use stop <- v.field_then("f" <> int.to_string(index), v.checkbox())
+  case stop {
+    True -> v.success(index)
+    False -> endless_chain_parser(index + 1)
+  }
+}
+
+pub fn endless_field_then_chain_stops_on_failure_test() {
+  assert v.parse_form(endless_chain_parser(0), [#("f2", "on")]) == Ok(2)
+  assert keys_after_missing_x(endless_chain_parser(0)) == ["x"]
+}
+
+/// Its placeholder is a tree with two branches at each of `depth` levels.
+fn branching_parser(depth: Int) -> v.Parser(Int) {
+  case depth {
+    0 -> v.field("leaf", v.int("Bad leaf"), v.success)
+    _ -> {
+      use left <- v.field("left", branching_parser(depth - 1))
+      use right <- v.field("right", branching_parser(depth - 1))
+      v.success(left + right)
+    }
+  }
+}
+
+/// Both branches need the same parser again, after some that end.
+fn endless_branching_parser() -> v.Parser(Int) {
+  use _ <- v.field_then("kind", v.string())
+  use small <- v.field("small", branching_parser(3))
+  use left <- v.field("left", endless_branching_parser())
+  use right <- v.field("right", endless_branching_parser())
+  v.success(small + left + right)
+}
+
+pub fn branching_placeholders_take_limited_work_test() {
+  assert keys_after_missing_x(branching_parser(3)) == ["x", "y"]
+  assert keys_after_missing_x(endless_branching_parser()) == ["x"]
+  // Over 100,000 objects, but few levels: stopped by the limit on steps
+  assert keys_after_missing_x(branching_parser(17)) == ["x"]
+  // Over a billion objects: stopped by the limit on levels
+  assert keys_after_missing_x(branching_parser(30)) == ["x"]
+}
+
+type Expr {
+  Lit(Int)
+  Neg(Expr)
+  Add(Expr, Expr)
+}
+
+/// Has no finite placeholder: the branch for `""` needs another expression.
+fn expr_parser() -> v.Parser(Expr) {
+  use kind <- v.field_then("kind", v.string() |> v.required("Kind required"))
+  case kind {
+    "lit" -> {
+      use value <- v.field("value", v.int("Bad value"))
+      v.success(Lit(value))
+    }
+    "add" -> {
+      use left <- v.field("left", expr_parser())
+      use right <- v.field("right", expr_parser())
+      v.success(Add(left, right))
+    }
+    _ -> {
+      use of <- v.field("of", expr_parser())
+      v.success(Neg(of))
+    }
+  }
+}
+
+pub fn recursive_field_then_test() {
+  assert v.parse(
+      expr_parser(),
+      json("{\"kind\":\"neg\",\"of\":{\"kind\":\"lit\",\"value\":1}}"),
+    )
+    == Ok(Neg(Lit(1)))
+}
+
+pub fn recursive_field_then_stops_on_failure_test() {
+  let parser = expr_parser()
+  assert v.parse_form(parser, [])
+    == Error([ValidationError("kind", "Kind required")])
+  assert v.parse(parser, json("[]"))
+    == Error([ValidationError("", "Must be an object")])
+  assert v.parse_form(parser, [#("kind", "neg")])
+    == Error([ValidationError("of", "Must be an object")])
+  assert parse_x(parser, "{\"x\":{\"kind\":\"neg\",\"of\":{}}}")
+    == Error([ValidationError("x.of.kind", "Kind required")])
+  assert v.parse_form(v.group(parser, v.success), [])
+    == Error([ValidationError("kind", "Kind required")])
+}
+
+pub fn fields_after_a_recursive_field_test() {
+  let add = fn(left, right) {
+    v.parse(
+      expr_parser(),
+      json(
+        "{\"kind\":\"add\",\"left\":" <> left <> ",\"right\":" <> right <> "}",
+      ),
+    )
+  }
+  // "left" still has a value here, so "right" is checked
+  assert add("{\"kind\":\"lit\"}", "{}") |> error_keys
+    == ["left.value", "right.kind"]
+  // There is nothing to give `next`, so "right" is not checked
+  assert add("{}", "{}") |> error_keys == ["left.kind"]
+}
+
+fn error_keys(result: Result(t, List(ValidationError))) -> List(String) {
+  let assert Error(errors) = result
+  list.map(errors, fn(error) { error.key })
 }
 
 // ================== check_field and group ===================

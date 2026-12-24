@@ -17,6 +17,8 @@
   `string_not_empty`, `string_min`/`max`/`length`/`starts_with`/`ends_with`/
   `contains`, `email_is_valid`, `date_is_valid`, `uuid_v1`–`v7`,
   `int_min`/`max`, `float_min`/`max`, `bool_true`/`false`.
+- Fixed `email_is_valid` in `valguard/validate` accepting an email followed by a
+  newline on Erlang
 - Updated dependencies
 
 ## v0.7.1

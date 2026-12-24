@@ -55,12 +55,39 @@ pub opaque type Parser(t) {
   Parser(
     // Stands in for a value that could not be parsed, so that the remaining
     // fields can still be checked. Never returned to the caller of `parse`.
-    placeholder: fn() -> t,
+    placeholder: Placeholder(t),
     // Whether the input counts as "not filled in" for `required`/`optional`.
     is_absent: fn(Input) -> Bool,
-    // The value must only be trusted when the error list is empty.
-    run: fn(Input) -> #(t, List(FieldError)),
+    // Whether form values of only whitespace are ignored, like empty ones.
+    ignores_whitespace: Bool,
+    // Call it with `run_parser`, which also runs the remaining fields.
+    run: fn(Input) -> Step(t),
   )
+}
+
+type Placeholder(t) {
+  Ready(value: t)
+  /// An object's placeholder is that of the parser for its remaining fields.
+  /// `next` finds a placeholder for one field and gives that parser, or `None`
+  /// if a limit was reached. It takes and gives back the steps that are left.
+  AfterField(next: fn(Int, Int) -> Option(#(Parser(t), Int)))
+}
+
+type Step(t) {
+  Done(Outcome(t))
+  /// One field of an object is done. `rest` parses the remaining ones from the
+  /// same input. The errors are those of the field.
+  Continue(rest: Parser(t), errors: List(FieldError))
+}
+
+type Outcome(t) {
+  Passed(value: t)
+  /// Has the value if it parsed but then failed a check. The errors are never
+  /// empty.
+  Failed(value: Option(t), errors: List(FieldError))
+  /// The input is nested too deeply, so nothing after it is parsed. The errors
+  /// end with the one about that.
+  TooDeep(errors: List(FieldError))
 }
 
 /// A check on a single value. Returns `Ok(Nil)` if the value passes, or
@@ -70,7 +97,8 @@ pub type Predicate(t) =
 
 type Input {
   Absent
-  Value(Dynamic)
+  /// The depth is how many objects and lists it is inside.
+  Value(data: Dynamic, depth: Int)
   Form(Dict(String, List(String)))
   /// Every value submitted under one form key. Never empty.
   FormValues(first: String, rest: List(String))
@@ -82,24 +110,55 @@ type FieldError {
 
 const not_an_object = FieldError([], "Must be an object")
 
+/// How many objects and lists of input may be inside each other. Parsing them
+/// uses the stack, and JavaScript throws an error when that is full. With the
+/// default stack of Node 26 that took 938 levels of a plain recursive object,
+/// and 197 with two groups and nine modifiers on each level.
+const max_input_depth = 64
+
+/// A recursive parser may have no finite placeholder: if the branch that
+/// `field_then` takes for a placeholder needs the same parser again, looking for
+/// one would never end. These limits stop the search.
+///
+/// This one is how many objects or groups may be inside each other. It stops
+/// most of those parsers after little work, and keeps the stack small.
+const max_placeholder_depth = 20
+
+/// How many fields and groups the whole search may go through. It bounds the
+/// work for parsers that keep adding fields to the same object, or that branch.
+const max_placeholder_steps = 1000
+
 // ================== Entry points ===================
 
 /// Parse `Dynamic` input, such as a decoded JSON body.
 ///
 /// Errors about the whole input have an empty key. These are input that is not
 /// an object, and a failed `check` on the top-level object.
+///
+/// Objects and lists can be nested 64 levels deep, counting the top-level one.
+/// Parsing stops at the first one beyond that, which fails with "Must not be
+/// nested more than 64 levels deep". This protects recursive parsers from
+/// input made to use up the stack. Input that no parser asks for is not
+/// counted, nor is what a `from_decoder` decoder reads.
 pub fn parse(
   parser parser: Parser(t),
   data data: Dynamic,
 ) -> Result(t, List(ValidationError)) {
-  run(parser, Value(data))
+  run(parser, Value(data, 0))
 }
 
 /// Parse form key/value pairs, such as Wisp's `FormData.values`.
 ///
-/// When a key is repeated, `list` receives all of its values and every other
-/// parser receives the last one. Blank values are ignored if the same key also
-/// has a non-blank value.
+/// When a key is repeated, `list` receives all of its values, `checkbox` is
+/// `True` if any of them is, and every other parser receives the last one.
+/// Blank values are ignored if the same key also has a non-blank value. Values
+/// of only whitespace count as blank for `int`, `float`, `bool`, `checkbox` and
+/// anything with `trim`.
+///
+/// Values are used in the order given, which might not be the order in which
+/// they were submitted. For example, Wisp 2.2 keeps the order of repeated keys
+/// in URL-encoded forms but reverses it in multipart forms. This decides the
+/// order of a `list`, and which value the other parsers receive.
 ///
 /// Form keys are flat, so nested objects and lists of objects only work with
 /// JSON, and count as missing here. To reuse a parser for several form fields,
@@ -128,6 +187,13 @@ pub fn parse_form(
 /// fields: use `field_then` to branch, and `group` with `check_field` to
 /// compare.
 ///
+/// The exception is a field whose parser has no finite placeholder, such as a
+/// recursive object where the branch that `field_then` takes for a placeholder
+/// needs that same object again. If it fails without a value, later fields of
+/// this object are not checked. To check them anyway, put them before it, or
+/// give it a placeholder with `try_map`. The same applies to an object with
+/// over 1000 fields, or with required objects nested over 20 levels deep.
+///
 /// In a recursive parser, put a field that is not recursive first. Otherwise
 /// building the parser never ends.
 pub fn field(
@@ -135,9 +201,8 @@ pub fn field(
   parser: Parser(a),
   next: fn(a) -> Parser(b),
 ) -> Parser(b) {
-  use input, value, errors <- object_field(name, parser, next)
-  let #(final, later_errors) = next(value).run(input)
-  #(final, list.append(errors, later_errors))
+  use input <- object(parser, next)
+  run_field(name, parser, input) |> continue(parser, next)
 }
 
 /// Like `field`, but stops at this field if it fails, so later fields are not
@@ -151,23 +216,25 @@ pub fn field(
 /// }
 /// ```
 ///
-/// On failure `next` is still called to work out the return type, with either
-/// the value that failed a check or a placeholder. The parser it returns is not
-/// run.
+/// If the field fails, `next` is not called. However, if this object is itself a
+/// field of another object, `next` may be called with a placeholder, to get one
+/// for the whole object. The parser it returns is not run.
 pub fn field_then(
   name: String,
   parser: Parser(a),
   next: fn(a) -> Parser(b),
 ) -> Parser(b) {
-  use input, value, errors <- object_field(name, parser, next)
-  case errors {
-    [] -> next(value).run(input)
-    _ -> #(next(value).placeholder(), errors)
+  use input <- object(parser, next)
+  case run_field(name, parser, input) {
+    Passed(value) -> Continue(next(value), [])
+    Failed(errors:, ..) -> Done(Failed(None, errors))
+    TooDeep(errors) -> Done(TooDeep(errors))
   }
 }
 
 /// Parse several fields of the same object together, then continue with the
-/// next field. Like `field`, `next` is still called if the group fails.
+/// next field. Like `field`, `next` is still called if the group fails, unless
+/// the group has no finite placeholder.
 ///
 /// Use it with `check_field` for rules that involve several fields. The check
 /// runs once the fields in the group pass, even if other fields fail:
@@ -193,24 +260,18 @@ pub fn field_then(
 /// If two groups read the same field, it is parsed and its checks run once per
 /// group, but only its first error is reported.
 pub fn group(parser: Parser(a), next: fn(a) -> Parser(b)) -> Parser(b) {
-  let placeholder = fn() { next(parser.placeholder()).placeholder() }
-  Parser(placeholder:, is_absent: is_blank, run: fn(input) {
-    case is_object(input) {
-      True -> {
-        let #(value, errors) = parser.run(input)
-        let #(final, later_errors) = next(value).run(input)
-        #(final, list.append(errors, later_errors))
-      }
-      False -> #(placeholder(), [not_an_object])
-    }
-  })
+  use input <- object(parser, next)
+  run_parser(parser, input, []) |> continue(parser, next)
 }
 
 /// Finish a parser with its final value.
 pub fn success(value: t) -> Parser(t) {
-  Parser(placeholder: fn() { value }, is_absent: is_blank, run: fn(_) {
-    #(value, [])
-  })
+  Parser(
+    placeholder: Ready(value),
+    is_absent: is_blank,
+    ignores_whitespace: False,
+    run: fn(_) { Done(Passed(value)) },
+  )
 }
 
 // ================== Values ===================
@@ -225,16 +286,17 @@ pub fn string() -> Parser(String) {
 
 /// Parse a whole number, from either a number or text such as `"42"`.
 /// Whitespace around text is ignored.
+///
+/// On JavaScript, numbers beyond ±9007199254740991 are rejected because they
+/// cannot be stored exactly. Erlang has no limit.
 pub fn int(message: String) -> Parser(Int) {
-  let parse_text = fn(text) {
-    use value <- result.try(int.parse(text))
-    // Too many digits give `Infinity` on JavaScript
-    case value - value == 0 {
-      True -> Ok(value)
-      False -> Error(Nil)
+  decode.one_of(decode.int, [text_decoder(0, int.parse)])
+  |> decode.then(fn(value) {
+    case is_exact_int(value) {
+      True -> decode.success(value)
+      False -> decode.failure(0, "")
     }
-  }
-  decode.one_of(decode.int, [text_decoder(0, parse_text)])
+  })
   |> from_decoder(0, message)
   |> blank_when_trimmed
 }
@@ -244,9 +306,8 @@ pub fn int(message: String) -> Parser(Int) {
 /// Whitespace around text is ignored.
 pub fn float(message: String) -> Parser(Float) {
   decode.one_of(decode.then(decode.float, finite_decoder), [
-    // `int.to_float` crashes on Erlang if the int is too big for a float
     decode.then(decode.int, fn(value) {
-      case parse_float(int.to_string(value)) {
+      case int_to_float(value) {
         Ok(value) -> decode.success(value)
         Error(Nil) -> decode.failure(0.0, "")
       }
@@ -277,13 +338,29 @@ pub fn bool(message: String) -> Parser(Bool) {
 /// Parse an HTML checkbox. Like `bool`, except that missing input is `False`,
 /// because browsers do not submit unticked checkboxes.
 ///
+/// If a form has several values for the key, such as from a hidden `0` input
+/// next to the checkbox, the result is `True` if any of them is, whatever their
+/// order. If any of them is not a bool, it fails.
+///
 /// To insist that it is ticked, add a check for `True` instead of `required`.
 pub fn checkbox() -> Parser(Bool) {
   let parser = bool("Must be true or false")
   Parser(..parser, run: fn(input) {
-    case parser.is_absent(input) {
-      True -> #(False, [])
-      False -> parser.run(input)
+    case parser.is_absent(input), input {
+      True, _ -> Done(Passed(False))
+      False, FormValues(first, rest) -> {
+        let parse_value = fn(value) {
+          run_parser(parser, FormValues(value, []), [])
+        }
+        list.fold(rest, parse_value(first), fn(ticked, value) {
+          case ticked, parse_value(value) {
+            Passed(a), Passed(b) -> Passed(a || b)
+            Passed(_), failed | failed, _ -> failed
+          }
+        })
+        |> Done
+      }
+      False, _ -> parser.run(input)
     }
   })
 }
@@ -296,20 +373,33 @@ pub fn checkbox() -> Parser(Bool) {
 /// least one item.
 ///
 /// Errors have the index of the item in their key. Blank form values are
-/// ignored, so they are not counted.
+/// ignored, so they are not counted. That includes values of only whitespace if
+/// the item parser ignores whitespace, as `int` and `trim` do.
 pub fn list(of parser: Parser(t)) -> Parser(List(t)) {
-  Parser(placeholder: fn() { [] }, is_absent: is_blank, run: fn(input) {
+  let run = fn(input) {
+    let parse_items = parse_items(_, parser, 0, [], [])
     case is_blank(input), input {
-      True, _ -> #([], [])
+      True, _ -> Passed([])
       _, FormValues(first, rest) ->
-        parse_items([first, ..rest], parser, FormValues(_, []))
+        parse_items(list.map([first, ..rest], FormValues(_, [])))
       _, _ ->
         case decode.run(to_dynamic(input), decode.list(decode.dynamic)) {
-          Ok(items) -> parse_items(items, parser, Value)
-          Error(_) -> #([], [FieldError([], "Must be a list")])
+          Error(_) -> Failed(None, [FieldError([], "Must be a list")])
+          Ok(items) -> {
+            let depth = input_depth(input)
+            use <- bool.guard(depth >= max_input_depth, too_deep())
+            parse_items(list.map(items, Value(_, depth + 1)))
+          }
         }
     }
-  })
+    |> Done
+  }
+  Parser(
+    placeholder: Ready([]),
+    is_absent: is_blank,
+    ignores_whitespace: parser.ignores_whitespace,
+    run:,
+  )
 }
 
 /// Use a `gleam/dynamic/decode` decoder as a parser. Any failure is reported
@@ -325,12 +415,18 @@ pub fn from_decoder(
   placeholder: t,
   message: String,
 ) -> Parser(t) {
-  Parser(placeholder: fn() { placeholder }, is_absent: is_blank, run: fn(input) {
+  let run = fn(input) {
     case decode.run(to_dynamic(input), decoder) {
-      Ok(value) -> #(value, [])
-      Error(_) -> #(placeholder, [FieldError([], message)])
+      Ok(value) -> Done(Passed(value))
+      Error(_) -> Done(Failed(None, [FieldError([], message)]))
     }
-  })
+  }
+  Parser(
+    placeholder: Ready(placeholder),
+    is_absent: is_blank,
+    ignores_whitespace: False,
+    run:,
+  )
 }
 
 // ================== Modifiers ===================
@@ -339,7 +435,7 @@ pub fn from_decoder(
 pub fn required(parser: Parser(t), message: String) -> Parser(t) {
   Parser(..parser, run: fn(input) {
     case parser.is_absent(input) {
-      True -> #(parser.placeholder(), [FieldError([], message)])
+      True -> Done(Failed(None, [FieldError([], message)]))
       False -> parser.run(input)
     }
   })
@@ -351,16 +447,20 @@ pub fn required(parser: Parser(t), message: String) -> Parser(t) {
 /// Missing, null and `""` all give `None`, so they cannot be told apart.
 pub fn optional(parser: Parser(t)) -> Parser(Option(t)) {
   Parser(
-    placeholder: fn() { None },
+    placeholder: Ready(None),
     is_absent: parser.is_absent,
+    ignores_whitespace: parser.ignores_whitespace,
     run: fn(input) {
       case parser.is_absent(input) {
-        True -> #(None, [])
-        False -> {
-          let #(value, errors) = parser.run(input)
-          #(Some(value), errors)
-        }
+        True -> Passed(None)
+        False ->
+          case run_parser(parser, input, []) {
+            Passed(value) -> Passed(Some(value))
+            Failed(value, errors) -> Failed(option.map(value, Some), errors)
+            TooDeep(errors) -> TooDeep(errors)
+          }
       }
+      |> Done
     },
   )
 }
@@ -411,17 +511,20 @@ pub fn try_map(
   convert: fn(a) -> Result(b, String),
 ) -> Parser(b) {
   Parser(
-    placeholder: fn() { placeholder },
+    placeholder: Ready(placeholder),
     is_absent: parser.is_absent,
+    ignores_whitespace: parser.ignores_whitespace,
     run: fn(input) {
-      case parser.run(input) {
-        #(value, []) ->
+      case run_parser(parser, input, []) {
+        Passed(value) ->
           case convert(value) {
-            Ok(converted) -> #(converted, [])
-            Error(message) -> #(placeholder, [FieldError([], message)])
+            Ok(converted) -> Passed(converted)
+            Error(message) -> Failed(None, [FieldError([], message)])
           }
-        #(_, errors) -> #(placeholder, errors)
+        Failed(errors:, ..) -> Failed(None, errors)
+        TooDeep(errors) -> TooDeep(errors)
       }
+      |> Done
     },
   )
 }
@@ -432,8 +535,12 @@ pub fn try_map(
 /// Put this before `optional` and `try_map`, which change the type.
 pub fn trim(parser: Parser(String)) -> Parser(String) {
   Parser(..parser, run: fn(input) {
-    let #(value, errors) = parser.run(trim_input(input))
-    #(string.trim(value), errors)
+    case run_parser(parser, trim_input(input), []) {
+      Passed(value) -> Passed(trim_text(value))
+      Failed(value, errors) -> Failed(option.map(value, trim_text), errors)
+      TooDeep(errors) -> TooDeep(errors)
+    }
+    |> Done
   })
   |> blank_when_trimmed
 }
@@ -441,15 +548,43 @@ pub fn trim(parser: Parser(String)) -> Parser(String) {
 // ================== Internals ===================
 
 fn run(parser: Parser(t), input: Input) -> Result(t, List(ValidationError)) {
-  case parser.run(input) {
-    #(value, []) -> Ok(value)
-    #(_, errors) ->
+  case run_parser(parser, input, []) {
+    Passed(value) -> Ok(value)
+    Failed(errors:, ..) | TooDeep(errors) ->
       errors
       |> list.map(fn(error) {
         ValidationError(key: string.join(error.path, "."), value: error.message)
       })
       |> first_per_key
       |> Error
+  }
+}
+
+/// Run a parser and those for the remaining fields. `earlier` has the errors of
+/// earlier fields, last one first.
+///
+/// This calls itself last, so that the number of fields in an object does not
+/// use up the stack on JavaScript.
+fn run_parser(
+  parser: Parser(t),
+  input: Input,
+  earlier: List(FieldError),
+) -> Outcome(t) {
+  case parser.run(input) {
+    Done(outcome) -> add_earlier(outcome, earlier)
+    Continue(rest, []) -> run_parser(rest, input, earlier)
+    Continue(rest, errors) ->
+      run_parser(rest, input, list.fold(errors, earlier, list.prepend))
+  }
+}
+
+fn add_earlier(outcome: Outcome(t), earlier: List(FieldError)) -> Outcome(t) {
+  let add = fn(errors) { list.append(list.reverse(earlier), errors) }
+  case outcome, earlier {
+    _, [] -> outcome
+    Passed(value), _ -> Failed(Some(value), add([]))
+    Failed(value, errors), _ -> Failed(value, add(errors))
+    TooDeep(errors), _ -> TooDeep(add(errors))
   }
 }
 
@@ -473,43 +608,116 @@ fn check_at(
   predicate: Predicate(t),
 ) -> Parser(t) {
   Parser(..parser, run: fn(input) {
-    let #(value, errors) = parser.run(input)
-    case errors {
-      [] ->
+    case run_parser(parser, input, []) {
+      Passed(value) ->
         case predicate(value) {
-          Ok(Nil) -> #(value, [])
-          Error(message) -> #(value, [FieldError(path, message)])
+          Ok(Nil) -> Passed(value)
+          Error(message) -> Failed(Some(value), [FieldError(path, message)])
         }
-      _ -> #(value, errors)
+      failed -> failed
     }
+    |> Done
   })
 }
 
-/// Shared by `field` and `field_then`. Input that is not an object is reported
-/// here, once, without going on to the remaining fields.
-fn object_field(
-  name: String,
+/// A parser for an object that starts with the field or group `first`. Input
+/// that is not an object is reported here, once, without going on to the fields.
+fn object(
+  first: Parser(a),
+  next: fn(a) -> Parser(b),
+  run: fn(Input) -> Step(b),
+) -> Parser(b) {
+  Parser(
+    placeholder: AfterField(fn(depth, steps) {
+      use #(value, steps) <- option.map(find_placeholder(first, depth, steps))
+      #(next(value), steps)
+    }),
+    is_absent: is_blank,
+    ignores_whitespace: False,
+    run: fn(input) {
+      case is_object(input), input_depth(input) {
+        True, depth if depth >= max_input_depth -> Done(too_deep())
+        True, _ -> run(input)
+        False, _ -> Done(Failed(None, [not_an_object]))
+      }
+    },
+  )
+}
+
+/// Gives the placeholder and the steps that are left, or `None` if a limit was
+/// reached. This calls itself last, so that a long chain of fields does not use
+/// up the stack on JavaScript.
+fn find_placeholder(
+  parser: Parser(t),
+  depth: Int,
+  steps: Int,
+) -> Option(#(t, Int)) {
+  case parser.placeholder {
+    Ready(value) -> Some(#(value, steps))
+    AfterField(_) if depth <= 0 || steps <= 0 -> None
+    AfterField(next) ->
+      case next(depth - 1, steps - 1) {
+        Some(#(rest, steps)) -> find_placeholder(rest, depth, steps)
+        None -> None
+      }
+  }
+}
+
+/// The input must be an object.
+fn run_field(name: String, parser: Parser(a), input: Input) -> Outcome(a) {
+  let field = get_field(input, name, parser.ignores_whitespace)
+  case run_parser(parser, field, []) {
+    Passed(value) -> Passed(value)
+    Failed(value, errors) -> Failed(value, add_to_path(errors, name))
+    TooDeep(errors) -> TooDeep(add_to_path(errors, name))
+  }
+}
+
+/// Go on to the parser from `next`, even after a failure if there is a value or
+/// placeholder to give it.
+fn continue(
+  outcome: Outcome(a),
   parser: Parser(a),
   next: fn(a) -> Parser(b),
-  continue: fn(Input, a, List(FieldError)) -> #(b, List(FieldError)),
-) -> Parser(b) {
-  let placeholder = fn() { next(parser.placeholder()).placeholder() }
-  Parser(placeholder:, is_absent: is_blank, run: fn(input) {
-    case is_object(input) {
-      True -> {
-        let #(value, errors) = parser.run(get_field(input, name))
-        continue(input, value, add_to_path(errors, name))
+) -> Step(b) {
+  case outcome {
+    Passed(value) -> Continue(next(value), [])
+    Failed(value, errors) -> {
+      let value =
+        option.lazy_or(value, fn() {
+          find_placeholder(parser, max_placeholder_depth, max_placeholder_steps)
+          |> option.map(fn(found) { found.0 })
+        })
+      case value {
+        Some(value) -> Continue(next(value), errors)
+        None -> Done(Failed(None, errors))
       }
-      False -> #(placeholder(), [not_an_object])
     }
-  })
+    TooDeep(errors) -> Done(TooDeep(errors))
+  }
+}
+
+fn too_deep() -> Outcome(t) {
+  let message =
+    "Must not be nested more than "
+    <> int.to_string(max_input_depth)
+    <> " levels deep"
+  TooDeep([FieldError([], message)])
+}
+
+/// How many objects and lists the input is inside. Form values are never nested.
+fn input_depth(input: Input) -> Int {
+  case input {
+    Value(depth:, ..) -> depth
+    Absent | Form(_) | FormValues(..) -> 0
+  }
 }
 
 fn is_object(input: Input) -> Bool {
   case input {
     Absent | FormValues(..) -> False
     Form(_) -> True
-    Value(data) ->
+    Value(data:, ..) ->
       case dynamic.classify(data) {
         // JavaScript objects are classified as "Object"
         "Dict" | "Object" -> True
@@ -519,37 +727,58 @@ fn is_object(input: Input) -> Bool {
 }
 
 /// The input must be an object.
-fn get_field(input: Input, name: String) -> Input {
+fn get_field(input: Input, name: String, ignore_whitespace: Bool) -> Input {
   case input {
     Absent | FormValues(..) -> Absent
     Form(values) -> {
       let submitted = dict.get(values, name) |> result.unwrap([])
-      case submitted, list.filter(submitted, fn(value) { value != "" }) {
+      let is_filled_in = fn(value) {
+        value != "" && !{ ignore_whitespace && trim_text(value) == "" }
+      }
+      case submitted, list.filter(submitted, is_filled_in) {
         [], _ -> Absent
         _, [] -> FormValues("", [])
         _, [first, ..rest] -> FormValues(first, rest)
       }
     }
-    Value(data) ->
-      decode.optionally_at([name], Absent, decode.map(decode.dynamic, Value))
+    Value(data, depth) -> {
+      // The decoder also finds what JavaScript objects inherit, such as
+      // "constructor"
+      use <- bool.guard(!has_own_field(data, name), Absent)
+      decode.map(decode.dynamic, Value(_, depth + 1))
+      |> decode.optionally_at([name], Absent, _)
       |> decode.run(data, _)
       |> result.unwrap(Absent)
+    }
   }
 }
 
+/// `values` and `errors` are those of earlier items, last one first.
 fn parse_items(
-  items: List(item),
+  items: List(Input),
   parser: Parser(t),
-  to_input: fn(item) -> Input,
-) -> #(List(t), List(FieldError)) {
-  let #(values, errors) =
-    items
-    |> list.index_map(fn(item, index) {
-      let #(value, errors) = parser.run(to_input(item))
-      #(value, add_to_path(errors, int.to_string(index)))
-    })
-    |> list.unzip
-  #(values, list.flatten(errors))
+  index: Int,
+  values: List(t),
+  errors: List(List(FieldError)),
+) -> Outcome(List(t)) {
+  let all_errors = fn(errors) { errors |> list.reverse |> list.flatten }
+  let add_index = add_to_path(_, int.to_string(index))
+  case items, errors {
+    [], [] -> Passed(list.reverse(values))
+    [], _ -> Failed(None, all_errors(errors))
+    [item, ..items], _ ->
+      case run_parser(parser, item, []) {
+        Passed(value) -> {
+          let values = [value, ..values]
+          parse_items(items, parser, index + 1, values, errors)
+        }
+        Failed(errors: new, ..) -> {
+          let errors = [add_index(new), ..errors]
+          parse_items(items, parser, index + 1, values, errors)
+        }
+        TooDeep(new) -> TooDeep(all_errors([add_index(new), ..errors]))
+      }
+  }
 }
 
 fn add_to_path(errors: List(FieldError), segment: String) -> List(FieldError) {
@@ -561,13 +790,13 @@ fn add_to_path(errors: List(FieldError), segment: String) -> List(FieldError) {
 fn to_dynamic(input: Input) -> Dynamic {
   case input {
     Absent -> dynamic.nil()
-    Value(data) -> data
+    Value(data:, ..) -> data
     FormValues(first, rest) ->
       dynamic.string(list.last(rest) |> result.unwrap(first))
     Form(values) ->
       dict.keys(values)
       |> list.map(fn(name) {
-        #(dynamic.string(name), to_dynamic(get_field(input, name)))
+        #(dynamic.string(name), to_dynamic(get_field(input, name, False)))
       })
       |> dynamic.properties
   }
@@ -579,7 +808,7 @@ fn is_blank(input: Input) -> Bool {
   case input {
     Absent -> True
     Form(_) -> False
-    FormValues(..) | Value(_) -> {
+    FormValues(..) | Value(..) -> {
       let data = to_dynamic(input)
       dynamic.classify(data) == "Nil"
       || decode.run(data, decode.string) == Ok("")
@@ -589,12 +818,12 @@ fn is_blank(input: Input) -> Bool {
 
 /// Also treat a string of only whitespace as absent.
 fn blank_when_trimmed(parser: Parser(t)) -> Parser(t) {
-  Parser(..parser, is_absent: fn(input) {
+  Parser(..parser, ignores_whitespace: True, is_absent: fn(input) {
     is_blank(input)
     || case input {
-      FormValues(..) | Value(_) ->
+      FormValues(..) | Value(..) ->
         decode.run(to_dynamic(input), decode.string)
-        |> result.map(string.trim)
+        |> result.map(trim_text)
         == Ok("")
       Absent | Form(_) -> False
     }
@@ -605,13 +834,29 @@ fn trim_input(input: Input) -> Input {
   case input {
     Absent | Form(_) -> input
     FormValues(first, rest) ->
-      FormValues(string.trim(first), list.map(rest, string.trim))
-    Value(data) ->
+      FormValues(trim_text(first), list.map(rest, trim_text))
+    Value(data, depth) ->
       case decode.run(data, decode.string) {
-        Ok(text) -> Value(dynamic.string(string.trim(text)))
+        Ok(text) -> Value(dynamic.string(trim_text(text)), depth)
         Error(_) -> input
       }
   }
+}
+
+/// `int.to_float` crashes on Erlang if the int is too big for a float, so this
+/// goes through text. Huge ints are rejected first because Erlang takes
+/// quadratic time to turn them into text.
+fn int_to_float(value: Int) -> Result(Float, Nil) {
+  use <- bool.guard(!is_near_float_range(value), Error(Nil))
+  parse_float(int.to_string(value))
+}
+
+/// Every float is below 2^1024. Ints just below that can still be too big. An
+/// int is already a float on JavaScript.
+@external(javascript, "../valguard_ffi.mjs", "is_near_float_range")
+fn is_near_float_range(value: Int) -> Bool {
+  let limit = int.bitwise_shift_left(1, 1024)
+  value < limit && value > -limit
 }
 
 /// Parse a number that is within the range of a float.
@@ -671,8 +916,33 @@ fn text_decoder(
   parse_text: fn(String) -> Result(t, Nil),
 ) -> Decoder(t) {
   use text <- decode.then(decode.string)
-  case parse_text(string.trim(text)) {
+  case parse_text(trim_text(text)) {
     Ok(value) -> decode.success(value)
     Error(Nil) -> decode.failure(placeholder, "")
   }
+}
+
+/// Like `string.trim`, but takes linear time on JavaScript too.
+@external(javascript, "../valguard_ffi.mjs", "trim")
+fn trim_text(text: String) -> String {
+  string.trim(text)
+}
+
+/// Whether the number was not rounded or too big to store. Only JavaScript has
+/// such limits.
+@external(javascript, "../valguard_ffi.mjs", "is_exact_int")
+fn is_exact_int(_value: Int) -> Bool {
+  True
+}
+
+/// Whether the object may have the field. `False` only if it does not have the
+/// field itself.
+fn has_own_field(data: Dynamic, name: String) -> Bool {
+  // Only JavaScript has objects. A `Dict` cannot inherit fields.
+  dynamic.classify(data) != "Object" || object_has_own_field(data, name)
+}
+
+@external(javascript, "../valguard_ffi.mjs", "has_own_field")
+fn object_has_own_field(_data: Dynamic, _name: String) -> Bool {
+  True
 }

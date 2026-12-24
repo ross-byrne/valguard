@@ -1,4 +1,6 @@
 import gleam/bit_array
+import gleam/string
+import valguard/experimental as v
 import valguard/experimental/validate as ev
 import youid/uuid
 
@@ -139,6 +141,47 @@ pub fn uuid_v7_test() {
 
   let gen = uuid.v7() |> uuid.to_string
   assert Ok(Nil) == ev.uuid_v7(msg)(gen)
+}
+
+/// Every version, with a valid UUID split around its version digit.
+fn check_each_uuid_version(check: fn(v.Predicate(String), String) -> Nil) {
+  check(ev.uuid_v1("oops"), "1")
+  check(ev.uuid_v2("oops"), "2")
+  check(ev.uuid_v3("oops"), "3")
+  check(ev.uuid_v4("oops"), "4")
+  check(ev.uuid_v5("oops"), "5")
+  check(ev.uuid_v7("oops"), "7")
+}
+
+pub fn uuid_ignores_case_test() {
+  use is_valid, version <- check_each_uuid_version
+  assert Ok(Nil)
+    == is_valid("15178939-5105-" <> version <> "acd-b880-9061DA76AC68")
+  assert Ok(Nil)
+    == is_valid("15178939-5105-" <> version <> "ACD-B880-9061DA76AC68")
+}
+
+pub fn uuid_must_have_canonical_layout_test() {
+  use is_valid, version <- check_each_uuid_version
+  let valid = "15178939-5105-" <> version <> "acd-b880-9061da76ac68"
+  let error = Error("oops")
+  assert is_valid(string.replace(valid, "-", "")) == error
+  assert is_valid("1-5178939-5105-" <> version <> "acd-b880-9061da76ac68")
+    == error
+  assert is_valid("151789395-105-" <> version <> "acd-b880-9061da76ac68")
+    == error
+  assert is_valid("urn:uuid:" <> valid) == error
+  assert is_valid("{" <> valid <> "}") == error
+  assert is_valid(valid <> "-") == error
+  assert is_valid(valid <> "\n") == error
+}
+
+pub fn uuid_must_have_rfc_variant_test() {
+  use is_valid, version <- check_each_uuid_version
+  let start = "15178939-5105-" <> version <> "acd-"
+  assert is_valid(start <> "7880-9061da76ac68") == Error("oops")
+  assert is_valid(start <> "8880-9061da76ac68") == Ok(Nil)
+  assert is_valid(start <> "c880-9061da76ac68") == Error("oops")
 }
 
 // ================== Int predicates ===================
