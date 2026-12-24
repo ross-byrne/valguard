@@ -31,7 +31,8 @@
 ////
 //// - `field_then` stops at a failure, because the later fields depend on it.
 //// - `check_field` runs only once its object has passed, so a failed one hides
-////   any added after it. Give each rule its own `group` to report them all.
+////   any added after it. To report several rules at once, give each its own
+////   `group` and field name.
 //// - Some recursive or very large objects stop the check early, as described
 ////   on `field`.
 //// - Input nested too deeply stops the parse, as described on `parse`.
@@ -393,9 +394,9 @@ pub fn checkbox() -> Parser(Bool) {
 /// ignored, so they are not counted. That includes values of only whitespace if
 /// the item parser ignores whitespace, as `int` and `trim` do.
 ///
-/// Every error of every item is reported, however long the list is. For
-/// untrusted input, limit the size of the request body, or a long list of
-/// invalid items can make the errors many times larger than the request.
+/// Errors are reported for every item, however long the list is. For untrusted
+/// input, limit the size of the request body, or a long list of invalid items
+/// can make the errors many times larger than the request.
 pub fn list(of parser: Parser(t)) -> Parser(List(t)) {
   let run = fn(input) {
     let parse_items = parse_items(_, parser, 0, [], [])
@@ -502,8 +503,8 @@ pub fn check(parser: Parser(t), predicate: Predicate(t)) -> Parser(t) {
 /// even when unrelated fields fail, put the fields it needs in a `group`.
 ///
 /// This also means that if one `check_field` fails, any added after it are not
-/// run. To report several rules at once, give each its own `group`. A field may
-/// be read in more than one group, but if it fails, each group reports it.
+/// run. To report several rules at once, give each its own `group` and `name`,
+/// as only the first error for each name is reported.
 pub fn check_field(
   parser: Parser(t),
   name: String,
