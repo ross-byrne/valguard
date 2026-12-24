@@ -1,6 +1,6 @@
 //// Integration test mirroring user_registeration_test.gleam against the
 //// experimental parse + validate pipeline. Demonstrates per-field validation
-//// plus cross-field validation (passwords_match) in a single ve.parse call.
+//// plus cross-field validation (passwords_match) in a single parser.
 
 import gleam/dynamic
 import gleam/result
@@ -35,16 +35,7 @@ fn register_parser() -> ve.Parser(RegisterParams) {
       |> ve.check(ev.email_is_valid("Email address is not valid"))
       |> ve.required(required),
   )
-  use password <- ve.field(
-    "password",
-    ve.string()
-      |> ve.check(ev.string_min(8, "Password must be a minimum of 8 characters"))
-      |> ve.required(required),
-  )
-  use confirm_password <- ve.field(
-    "confirm_password",
-    ve.string() |> ve.required(required),
-  )
+  use #(password, confirm_password) <- ve.group(new_password_parser())
   ve.success(RegisterParams(
     first_name,
     last_name,
@@ -54,17 +45,36 @@ fn register_parser() -> ve.Parser(RegisterParams) {
   ))
 }
 
-fn passwords_match(params: RegisterParams) -> Result(Nil, String) {
-  case params.password == params.confirm_password {
-    True -> Ok(Nil)
-    False -> Error("Password & Confirm Password must match")
+/// Grouped so that the match check runs whenever both passwords are valid,
+/// even if other fields in the form are not.
+fn new_password_parser() -> ve.Parser(#(String, String)) {
+  let required = "This field is required"
+  {
+    use password <- ve.field(
+      "password",
+      ve.string()
+        |> ve.check(ev.string_min(
+          8,
+          "Password must be a minimum of 8 characters",
+        ))
+        |> ve.required(required),
+    )
+    use confirm_password <- ve.field(
+      "confirm_password",
+      ve.string() |> ve.required(required),
+    )
+    ve.success(#(password, confirm_password))
   }
+  |> ve.check_field("confirm_password", fn(passwords) {
+    case passwords.0 == passwords.1 {
+      True -> Ok(Nil)
+      False -> Error("Password & Confirm Password must match")
+    }
+  })
 }
 
 fn validate_params(data: dynamic.Dynamic) -> Result(RegisterParams, Errors) {
-  ve.parse(register_parser(), data, [
-    ve.validate("confirm_password", passwords_match),
-  ])
+  ve.parse(register_parser(), data)
   |> result.map_error(ErrorValidatingParams)
 }
 
@@ -156,29 +166,38 @@ pub fn register_form_passwords_dont_match_test() {
   assert actual == expected
 }
 
-// Cross-field is gated on per-field success: when first_name and password
-// are empty, those per-field errors come back AND the cross-field check
-// (passwords_must_match) does NOT run against placeholder values.
-pub fn register_form_cross_field_gated_on_per_field_success_test() {
-  let data = payload("", "", "", "", "")
+pub fn register_form_mismatch_is_reported_alongside_other_errors_test() {
+  let data = payload("", "Bean", "not-an-email", "qwerty123", "asdfgh1235")
 
   let actual = validate_params(data)
   let expected =
     Error(
       ErrorValidatingParams([
         ValidationError(key: "first_name", value: "This field is required"),
-        ValidationError(key: "last_name", value: "This field is required"),
-        ValidationError(key: "email", value: "This field is required"),
-        ValidationError(key: "password", value: "This field is required"),
+        ValidationError(key: "email", value: "Email address is not valid"),
         ValidationError(
           key: "confirm_password",
-          value: "This field is required",
+          value: "Password & Confirm Password must match",
         ),
       ]),
     )
 
-  // No "Password & Confirm Password must match" error — the cross-field
-  // check is skipped when per-field validation fails.
+  assert actual == expected
+}
+
+// The match check does not run when either password is missing, so it never
+// compares placeholder values.
+pub fn register_form_match_check_skipped_when_password_missing_test() {
+  let data = payload("Jim", "Bean", "test@test.com", "", "qwerty123")
+
+  let actual = validate_params(data)
+  let expected =
+    Error(
+      ErrorValidatingParams([
+        ValidationError(key: "password", value: "This field is required"),
+      ]),
+    )
+
   assert actual == expected
 }
 
@@ -203,9 +222,7 @@ fn form_payload(
 fn validate_form_params(
   values: List(#(String, String)),
 ) -> Result(RegisterParams, Errors) {
-  ve.parse_form(register_parser(), values, [
-    ve.validate("confirm_password", passwords_match),
-  ])
+  ve.parse_form(register_parser(), values)
   |> result.map_error(ErrorValidatingParams)
 }
 

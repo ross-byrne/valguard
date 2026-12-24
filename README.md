@@ -50,8 +50,7 @@ fn validate_params(params: LoginParams) -> Result(Nil, Errors) {
 ### Parsing and validating together (experimental)
 
 `valguard/experimental` parses raw input and validates it in one pass, returning
-either the typed value or an error for every field that failed. Its API may
-still change.
+either the typed value or a list of field errors. Its API may still change.
 
 ```gleam
 import gleam/option.{type Option}
@@ -79,10 +78,32 @@ fn signup_parser() -> v.Parser(SignupParams) {
 }
 
 // Form values, such as Wisp's `FormData.values`
-v.parse_form(signup_parser(), values, [])
+v.parse_form(signup_parser(), values)
 
 // Or a decoded JSON body
-v.parse(signup_parser(), json, [])
+v.parse(signup_parser(), json)
+```
+
+For rules that involve several fields, `group` those fields and add a
+`check_field`. The check runs once they pass, even if other fields fail:
+
+```gleam
+fn new_password_parser() -> v.Parser(#(String, String)) {
+  {
+    use password <- v.field("password", v.string() |> v.required("Required"))
+    use confirm <- v.field("confirm", v.string() |> v.required("Required"))
+    v.success(#(password, confirm))
+  }
+  |> v.check_field("confirm", fn(passwords) {
+    case passwords.0 == passwords.1 {
+      True -> Ok(Nil)
+      False -> Error("Passwords must match")
+    }
+  })
+}
+
+// In the form's parser:
+use #(password, confirm) <- v.group(new_password_parser())
 ```
 
 ## Goals

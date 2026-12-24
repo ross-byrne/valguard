@@ -4,7 +4,7 @@
 //// - A DB-backed predicate that's context-aware (different behavior for
 ////   create vs update)
 //// - Cross-field validation (phone country code + phone number interdependency)
-////   via `validate`
+////   via `group` and `check_field`
 //// - Mixed validation styles: built-in `ev.*`, custom self-contained
 ////   predicates (`gender_is_valid` etc.), and a custom DB-backed predicate
 ////   that closes over context
@@ -52,8 +52,8 @@ type Errors {
 /// DB-backed predicate with create/update context awareness.
 ///
 /// - On create (`client_id = None`): enforces workspace-wide uniqueness.
-/// - On update (`client_id = Some(id)`): allows the current email to remain
-///   (the existing record is exempted from the uniqueness check).
+/// - On update (`client_id = Some(id)`): allows the client's current email to
+///   remain (their own record is exempted from the uniqueness check).
 ///
 /// Curried — takes the context and returns a `Predicate(String)`.
 fn client_email_available_for(
@@ -62,20 +62,25 @@ fn client_email_available_for(
 ) -> ve.Predicate(String) {
   fn(email) {
     // Simulated DB check. In production these would be two separate SQL queries.
-    // - "current@me.com" is the email already owned by client 42 (update exemption).
-    // - "taken@example.com" is owned by some other client (always rejected).
+    // - "current@me.com" belongs to client 42, so it is rejected for everyone else.
+    // - "taken@example.com" belongs to some other client (always rejected).
     case client_id, email {
       Some(42), "current@me.com" -> Ok(Nil)
-      _, "taken@example.com" -> Error("Email address is not available")
+      _, "current@me.com" | _, "taken@example.com" ->
+        Error("Email address is not available")
+      // Must never be reached: the format check comes first.
+      _, "not-an-email" -> Error("Looked up a malformed email")
       _, _ -> Ok(Nil)
     }
   }
 }
 
 /// Cross-field validator: a phone number requires a valid country code when
-/// present. Receives the full ClientParams and inspects two fields.
-fn phone_number_is_valid(p: ClientParams) -> Result(Nil, String) {
-  case p.phone_alpha2, p.phone_number {
+/// present. Receives the country code and the number.
+fn phone_number_is_valid(
+  phone: #(Option(String), Option(String)),
+) -> Result(Nil, String) {
+  case phone.0, phone.1 {
     None, None -> Ok(Nil)
     Some(_), None -> Ok(Nil)
     None, Some(_) -> Error("Valid country code is required")
@@ -110,6 +115,15 @@ fn country_is_valid(value: String) -> Result(Nil, String) {
 
 // ================== Parser ===================
 
+fn phone_parser() -> ve.Parser(#(Option(String), Option(String))) {
+  {
+    use alpha2 <- ve.field("phone_alpha2", ve.string() |> ve.optional)
+    use number <- ve.field("phone_number", ve.string() |> ve.optional)
+    ve.success(#(alpha2, number))
+  }
+  |> ve.check_field("phone_number", phone_number_is_valid)
+}
+
 fn client_parser(
   db: Connection,
   client_id: Option(Int),
@@ -124,8 +138,7 @@ fn client_parser(
   )
   use first_name <- ve.field("first_name", ve.string() |> ve.required(required))
   use last_name <- ve.field("last_name", ve.string() |> ve.optional)
-  use phone_alpha2 <- ve.field("phone_alpha2", ve.string() |> ve.optional)
-  use phone_number <- ve.field("phone_number", ve.string() |> ve.optional)
+  use #(phone_alpha2, phone_number) <- ve.group(phone_parser())
   use date_of_birth <- ve.field(
     "date_of_birth",
     ve.string()
@@ -160,15 +173,12 @@ fn client_parser(
 
 /// Same function for create AND update — the `client_id` parameter threads
 /// through to `client_email_available_for` which dispatches internally.
-/// Cross-field phone validation runs only when per-field validation passed.
 fn validate(
   db: Connection,
   client_id: Option(Int),
   values: List(#(String, String)),
 ) -> Result(ClientParams, Errors) {
-  ve.parse_form(client_parser(db, client_id), values, [
-    ve.validate("phone_number", phone_number_is_valid),
-  ])
+  ve.parse_form(client_parser(db, client_id), values)
   |> result.map_error(ErrorValidatingParams)
 }
 
@@ -344,7 +354,7 @@ pub fn client_update_allows_current_email_test() {
 }
 
 pub fn client_create_rejects_email_other_clients_own_test() {
-  // Same "current@me.com" rejected on create because no exemption applies.
+  // "current@me.com" is rejected on create because no exemption applies.
   let db = Connection
   let values =
     form_payload(
@@ -359,22 +369,14 @@ pub fn client_create_rejects_email_other_clients_own_test() {
       country_alpha2: "",
     )
 
-  // No exemption on create — but our sentinel only rejects "taken@example.com".
-  // Confirm "current@me.com" is allowed (since no other client owns it in our
-  // simulated DB), proving the context-aware predicate dispatches correctly.
   let actual = validate(db, None, values)
-  assert actual
-    == Ok(ClientParams(
-      email: Some("current@me.com"),
-      first_name: "Alice",
-      last_name: None,
-      phone_alpha2: None,
-      phone_number: None,
-      date_of_birth: None,
-      gender: None,
-      pronouns: None,
-      country_alpha2: None,
-    ))
+  let expected =
+    Error(
+      ErrorValidatingParams([
+        ValidationError(key: "email", value: "Email address is not available"),
+      ]),
+    )
+  assert actual == expected
 }
 
 pub fn client_invalid_email_format_short_circuits_db_check_test() {
@@ -525,7 +527,7 @@ pub fn client_dynamic_input_path_test() {
     ])
 
   let actual =
-    ve.parse(client_parser(db, None), data, [])
+    ve.parse(client_parser(db, None), data)
     |> result.map_error(ErrorValidatingParams)
 
   assert actual

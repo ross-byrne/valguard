@@ -31,7 +31,7 @@ fn login_parser() -> ve.Parser(LoginParams) {
 }
 
 fn validate_params(data: dynamic.Dynamic) -> Result(LoginParams, Errors) {
-  ve.parse(login_parser(), data, [])
+  ve.parse(login_parser(), data)
   |> result.map_error(ErrorValidatingParams)
 }
 
@@ -97,7 +97,7 @@ pub fn parse_form_login_validates_successfully_test() {
   ]
 
   let actual =
-    ve.parse_form(login_parser(), form_values, [])
+    ve.parse_form(login_parser(), form_values)
     |> result.map_error(ErrorValidatingParams)
 
   assert actual
@@ -108,7 +108,7 @@ pub fn parse_form_login_returns_validation_errors_test() {
   let form_values = [#("email", "not an email"), #("password", "")]
 
   let actual =
-    ve.parse_form(login_parser(), form_values, [])
+    ve.parse_form(login_parser(), form_values)
     |> result.map_error(ErrorValidatingParams)
 
   let expected =
@@ -173,7 +173,7 @@ pub fn login_form_chain_does_not_short_circuit_test() {
   }
 
   let actual =
-    ve.parse(parser, data, [])
+    ve.parse(parser, data)
     |> result.map_error(ErrorValidatingParams)
 
   let expected =

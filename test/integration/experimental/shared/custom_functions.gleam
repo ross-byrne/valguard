@@ -19,7 +19,7 @@
 //// ```
 ////
 //// Cross-field helpers (`passwords_match`) take both values and return
-//// `Result(Nil, String)` — callers use `validate` to key the error to the
+//// `Result(Nil, String)` — callers use `check_field` to key the error to the
 //// right field.
 
 import gleam/string

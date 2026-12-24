@@ -27,7 +27,7 @@ pub fn custom_validation_function_passes_test() {
     ve.success(password)
   }
 
-  assert ve.parse(parser, data, []) == Ok("my-password")
+  assert ve.parse(parser, data) == Ok("my-password")
 }
 
 pub fn custom_validation_function_fails_test() {
@@ -52,10 +52,10 @@ pub fn custom_validation_function_fails_test() {
         value: "Password must be a minimum of 8 characters",
       ),
     ])
-  assert ve.parse(parser, data, []) == expected
+  assert ve.parse(parser, data) == expected
 }
 
-// ================== Post-parse via ve.validate ===================
+// ================== Multi-field check via ve.check_field ===================
 
 pub fn custom_multi_param_validation_function_passes_test() {
   let data =
@@ -73,12 +73,11 @@ pub fn custom_multi_param_validation_function_passes_test() {
   }
 
   let actual =
-    ve.parse(parser, data, [
-      ve.validate("confirm_password", fn(pair: #(String, String)) {
-        let #(pw, confirm) = pair
-        cf.passwords_match(pw, confirm)
-      }),
-    ])
+    parser
+    |> ve.check_field("confirm_password", fn(pair) {
+      cf.passwords_match(pair.0, pair.1)
+    })
+    |> ve.parse(data)
 
   assert actual == Ok(#("password", "password"))
 }
@@ -99,12 +98,11 @@ pub fn custom_multi_param_validation_function_fails_test() {
   }
 
   let actual =
-    ve.parse(parser, data, [
-      ve.validate("confirm_password", fn(pair: #(String, String)) {
-        let #(pw, confirm) = pair
-        cf.passwords_match(pw, confirm)
-      }),
-    ])
+    parser
+    |> ve.check_field("confirm_password", fn(pair) {
+      cf.passwords_match(pair.0, pair.1)
+    })
+    |> ve.parse(data)
 
   let expected =
     Error([
@@ -134,7 +132,7 @@ pub fn custom_validation_function_with_database_connection_passes_test() {
     ve.success(email)
   }
 
-  assert ve.parse(parser, data, []) == Ok("example@test.com")
+  assert ve.parse(parser, data) == Ok("example@test.com")
 }
 
 pub fn custom_validation_function_with_database_connection_fails_test() {
@@ -155,5 +153,5 @@ pub fn custom_validation_function_with_database_connection_fails_test() {
 
   let expected =
     Error([ValidationError("email", "Email address is not available")])
-  assert ve.parse(parser, data, []) == expected
+  assert ve.parse(parser, data) == expected
 }
