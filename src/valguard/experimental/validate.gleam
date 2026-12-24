@@ -22,7 +22,8 @@ import gleam/time/timestamp
 import valguard/experimental.{type Predicate}
 import youid/uuid
 
-const email_regex_pattern: String = "^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
+const email_regex_pattern: String =
+  "^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
 
 // ================== String predicates ===================
 
@@ -67,7 +68,10 @@ pub fn string_length(len: Int, message: String) -> Predicate(String) {
 }
 
 /// Fails if the string does not start with `prefix`.
-pub fn string_starts_with(prefix: String, message: String) -> Predicate(String) {
+pub fn string_starts_with(
+  prefix: String,
+  message: String,
+) -> Predicate(String) {
   fn(value: String) -> Result(Nil, String) {
     case string.starts_with(value, prefix) {
       True -> Ok(Nil)
@@ -87,7 +91,10 @@ pub fn string_ends_with(suffix: String, message: String) -> Predicate(String) {
 }
 
 /// Fails if the string does not contain `substring`.
-pub fn string_contains(substring: String, message: String) -> Predicate(String) {
+pub fn string_contains(
+  substring: String,
+  message: String,
+) -> Predicate(String) {
   fn(value: String) -> Result(Nil, String) {
     case string.contains(value, substring) {
       True -> Ok(Nil)
@@ -124,32 +131,44 @@ pub fn date_is_valid(message: String) -> Predicate(String) {
 
 /// Fails if the string is not a valid UUID v1.
 pub fn uuid_v1(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) { check_uuid_version(value, uuid.V1, message) }
+  fn(value: String) -> Result(Nil, String) {
+    check_uuid_version(value, uuid.V1, message)
+  }
 }
 
 /// Fails if the string is not a valid UUID v2.
 pub fn uuid_v2(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) { check_uuid_version(value, uuid.V2, message) }
+  fn(value: String) -> Result(Nil, String) {
+    check_uuid_version(value, uuid.V2, message)
+  }
 }
 
 /// Fails if the string is not a valid UUID v3.
 pub fn uuid_v3(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) { check_uuid_version(value, uuid.V3, message) }
+  fn(value: String) -> Result(Nil, String) {
+    check_uuid_version(value, uuid.V3, message)
+  }
 }
 
 /// Fails if the string is not a valid UUID v4.
 pub fn uuid_v4(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) { check_uuid_version(value, uuid.V4, message) }
+  fn(value: String) -> Result(Nil, String) {
+    check_uuid_version(value, uuid.V4, message)
+  }
 }
 
 /// Fails if the string is not a valid UUID v5.
 pub fn uuid_v5(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) { check_uuid_version(value, uuid.V5, message) }
+  fn(value: String) -> Result(Nil, String) {
+    check_uuid_version(value, uuid.V5, message)
+  }
 }
 
 /// Fails if the string is not a valid UUID v7.
 pub fn uuid_v7(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) { check_uuid_version(value, uuid.V7, message) }
+  fn(value: String) -> Result(Nil, String) {
+    check_uuid_version(value, uuid.V7, message)
+  }
 }
 
 // ================== Int predicates ===================
@@ -220,7 +239,11 @@ pub fn bool_false(message: String) -> Predicate(Bool) {
 
 // ================== Internal ===================
 
-fn check_uuid_version(value: String, ver: uuid.Version, message: String) -> Result(Nil, String) {
+fn check_uuid_version(
+  value: String,
+  ver: uuid.Version,
+  message: String,
+) -> Result(Nil, String) {
   case uuid.from_string(value) {
     Error(_) -> Error(message)
     Ok(u) ->
