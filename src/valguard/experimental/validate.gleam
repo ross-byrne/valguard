@@ -16,6 +16,7 @@
 ////
 //// This module is experimental: the API may change in future releases.
 
+import gleam/list
 import gleam/regexp
 import gleam/result
 import gleam/string
@@ -216,6 +217,28 @@ pub fn bool_false(message: String) -> Predicate(Bool) {
     case value {
       False -> Ok(Nil)
       True -> Error(message)
+    }
+  }
+}
+
+// ================== List predicates ===================
+
+/// Fails if the list has fewer items than `min`.
+pub fn list_min(min: Int, message: String) -> Predicate(List(t)) {
+  fn(value: List(t)) -> Result(Nil, String) {
+    case list.length(value) < min {
+      True -> Error(message)
+      False -> Ok(Nil)
+    }
+  }
+}
+
+/// Fails if the list has more items than `max`.
+pub fn list_max(max: Int, message: String) -> Predicate(List(t)) {
+  fn(value: List(t)) -> Result(Nil, String) {
+    case list.length(value) > max {
+      True -> Error(message)
+      False -> Ok(Nil)
     }
   }
 }

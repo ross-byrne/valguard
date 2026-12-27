@@ -250,3 +250,20 @@ pub fn bool_false_test() {
   assert Ok(Nil) == ev.bool_false(msg)(False)
   assert Error(msg) == ev.bool_false(msg)(True)
 }
+
+// ================== List predicates ===================
+
+pub fn list_min_test() {
+  let msg = "Too few items"
+  assert Ok(Nil) == ev.list_min(2, msg)(["a", "b"])
+  assert Ok(Nil) == ev.list_min(2, msg)(["a", "b", "c"])
+  assert Error(msg) == ev.list_min(2, msg)(["a"])
+  assert Error(msg) == ev.list_min(1, msg)([])
+}
+
+pub fn list_max_test() {
+  let msg = "Too many items"
+  assert Ok(Nil) == ev.list_max(2, msg)([])
+  assert Ok(Nil) == ev.list_max(2, msg)(["a", "b"])
+  assert Error(msg) == ev.list_max(2, msg)(["a", "b", "c"])
+}

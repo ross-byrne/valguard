@@ -289,10 +289,17 @@ pub fn success(value: t) -> Parser(t) {
 
 /// Parse a string. An empty string is accepted unless `required` is added.
 ///
-/// Missing input fails with "Must be a string" unless `required` or `optional`
-/// is added.
+/// Missing or non-string input fails with `"Must be a string"` unless
+/// `required` or `optional` is added. Use `string_or` to customize that
+/// message.
 pub fn string() -> Parser(String) {
-  from_decoder(decode.string, "", "Must be a string")
+  string_or("Must be a string")
+}
+
+/// Like `string`, with a custom message when the input is missing or not a
+/// string.
+pub fn string_or(message: String) -> Parser(String) {
+  from_decoder(decode.string, "", message)
 }
 
 /// Parse a whole number, from either a number or text such as `"42"`.
@@ -388,8 +395,9 @@ pub fn checkbox() -> Parser(Bool) {
 ///
 /// Missing input is an empty list, because browsers do not submit a
 /// multi-select with nothing selected. Add `required` to reject that. Note that
-/// `required` still accepts an empty JSON list, so use `check` to insist on at
-/// least one item.
+/// `required` still accepts an empty JSON list, so use `check` (such as
+/// `list_min` from `valguard/experimental/validate`) to insist on at least one
+/// item.
 ///
 /// Errors have the index of the item in their key. Blank form values are
 /// ignored, so they are not counted. That includes values of only whitespace if

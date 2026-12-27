@@ -6,8 +6,8 @@
   input in one pass. It takes `Dynamic` data (`parse`) or form values
   (`parse_form`) and returns the typed value, or a list of field errors. The
   existing valguard API is unchanged.
-  - Value parsers: `string`, `int`, `float`, `bool`, `checkbox`, `list`, and
-    `from_decoder` for custom types.
+  - Value parsers: `string`, `string_or`, `int`, `float`, `bool`, `checkbox`,
+    `list`, and `from_decoder` for custom types.
   - Modifiers: `required`, `optional`, `check`, `trim` and `try_map`.
   - `field` and `field_then` combine parsers into records, which can be nested.
     Nested errors have dotted keys, such as `address.city` or `tags.1`.
@@ -16,7 +16,7 @@
 - Added `valguard/experimental/validate` module with predicates for `check`:
   `string_not_empty`, `string_min`/`max`/`length`/`starts_with`/`ends_with`/
   `contains`, `email_is_valid`, `date_is_valid`, `uuid_v1`–`v5`, `uuid_v7`,
-  `int_min`/`max`, `float_min`/`max`, `bool_true`/`false`.
+  `int_min`/`max`, `float_min`/`max`, `bool_true`/`false`, `list_min`/`max`.
 - Fixed `email_is_valid` in `valguard/validate` accepting an email followed by a
   newline on Erlang
 - Updated dependencies

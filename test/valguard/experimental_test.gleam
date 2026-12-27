@@ -72,6 +72,16 @@ pub fn string_test() {
   assert parse_form_x(v.string(), [""]) == Ok("")
 }
 
+pub fn string_or_test() {
+  let parser = v.string_or("Must be text")
+  assert parse_x(parser, "{\"x\":\"a\"}") == Ok("a")
+  assert parse_x(parser, "{\"x\":1}") == x_error("Must be text")
+  assert parse_x(parser, "{}") == x_error("Must be text")
+  assert parse_x(parser |> v.required("Required"), "{}") == x_error("Required")
+  assert parse_x(parser |> v.optional, "{}") == Ok(None)
+  assert parse_x(parser |> v.trim, "{\"x\":\" a \"}") == Ok("a")
+}
+
 pub fn string_is_not_trimmed_by_default_test() {
   let parser = v.string() |> v.required("Required")
   assert parse_form_x(parser, [" a "]) == Ok(" a ")
