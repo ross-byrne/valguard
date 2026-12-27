@@ -16,7 +16,12 @@ jobs:
           otp-version: "29"
           gleam-version: "1.19"
           rebar3-version: "3"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - run: gleam deps download
-      - run: gleam test
+      - run: gleam test --target erlang
+      - run: gleam test --target javascript
       - run: gleam format --check src test
+      - run: gleam docs build

@@ -1,6 +1,15 @@
 import gleam/option.{None, Some}
 import youid/uuid
 
+/// Regex for validating emails. Used by HTML5 email input type
+///
+/// See spec: https://html.spec.whatwg.org/multipage/input.html#valid-e-mail-address
+///
+/// Ends with a lookahead because `$` also matches before a final newline on
+/// Erlang
+pub const email_regex_pattern: String =
+  "^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*(?![\\s\\S])"
+
 /// returns Some(a) in a callback or returns b
 pub fn some_or(
   option: option.Option(a),

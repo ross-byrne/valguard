@@ -177,6 +177,7 @@ pub fn email_is_valid_test() {
   assert Error(message) == v.email_is_valid("ji  m@", message:)
   assert Error(message) == v.email_is_valid("jim@.com", message:)
   assert Error(message) == v.email_is_valid("jim@.", message:)
+  assert Error(message) == v.email_is_valid("test@test.com\n", message:)
 }
 
 pub fn date_is_valid_test() {
