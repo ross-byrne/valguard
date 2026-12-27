@@ -1,4 +1,5 @@
 import gleam/bit_array
+import gleam/list
 import gleam/string
 import valguard/experimental as v
 import valguard/experimental/validate as ev
@@ -182,6 +183,22 @@ pub fn uuid_must_have_rfc_variant_test() {
   assert is_valid(start <> "7880-9061da76ac68") == Error("oops")
   assert is_valid(start <> "8880-9061da76ac68") == Ok(Nil)
   assert is_valid(start <> "c880-9061da76ac68") == Error("oops")
+}
+
+pub fn uuid_rejects_other_versions_and_non_hex_test() {
+  use is_valid, version <- check_each_uuid_version
+  let other_versions = ["0", "1", "2", "3", "4", "5", "6", "7", "8"]
+  list.each(other_versions, fn(other) {
+    let candidate = "15178939-5105-" <> other <> "acd-b880-9061da76ac68"
+    case other == version {
+      True -> Nil
+      False -> {
+        assert is_valid(candidate) == Error("oops")
+      }
+    }
+  })
+  assert is_valid("15178939-5105-" <> version <> "acg-b880-9061da76ac68")
+    == Error("oops")
 }
 
 // ================== Int predicates ===================

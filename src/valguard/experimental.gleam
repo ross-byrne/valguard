@@ -360,7 +360,8 @@ pub fn bool(message: String) -> Parser(Bool) {
 /// next to the checkbox, the result is `True` if any of them is, whatever their
 /// order. If any of them is not a bool, it fails.
 ///
-/// To insist that it is ticked, add a check for `True` instead of `required`.
+/// To insist that it is ticked, add a check for `True` (such as `bool_true`
+/// from `valguard/experimental/validate`) instead of `required`.
 pub fn checkbox() -> Parser(Bool) {
   let parser = bool("Must be true or false")
   Parser(..parser, run: fn(input) {
@@ -745,8 +746,10 @@ fn is_object(input: Input) -> Bool {
     Form(_) -> True
     Value(data:, ..) ->
       case dynamic.classify(data) {
-        // JavaScript objects are classified as "Object"
-        "Dict" | "Object" -> True
+        "Dict" -> True
+        // JavaScript classifies many non-plain objects (including Gleam custom
+        // types) as "Object"
+        "Object" -> is_js_object(data)
         _ -> False
       }
   }
@@ -795,12 +798,15 @@ fn parse_items(
     [item, ..items], _ ->
       case run_parser(parser, item, []) {
         Passed(value) -> {
-          let values = [value, ..values]
+          let values = case errors {
+            [] -> [value, ..values]
+            _ -> []
+          }
           parse_items(items, parser, index + 1, values, errors)
         }
         Failed(errors: new, ..) -> {
           let errors = [add_index(new), ..errors]
-          parse_items(items, parser, index + 1, values, errors)
+          parse_items(items, parser, index + 1, [], errors)
         }
         TooDeep(new) -> TooDeep(all_errors([add_index(new), ..errors]))
       }
@@ -978,6 +984,11 @@ fn is_exact_int(_value: Int) -> Bool {
 fn has_own_field(data: Dynamic, name: String) -> Bool {
   // Only JavaScript has objects. A `Dict` cannot inherit fields.
   dynamic.classify(data) != "Object" || object_has_own_field(data, name)
+}
+
+@external(javascript, "../valguard_ffi.mjs", "is_js_object")
+fn is_js_object(_data: Dynamic) -> Bool {
+  False
 }
 
 @external(javascript, "../valguard_ffi.mjs", "has_own_field")

@@ -86,6 +86,9 @@ pub fn trim_test() {
   assert parse_form_x(parser |> v.optional, ["  "]) == Ok(None)
   assert parse_form_x(parser |> v.check(is.string_max(1, "Long")), [" a "])
     == Ok("a")
+  assert parse_x(parser, "{\"x\":\" a \"}") == Ok("a")
+  assert parse_x(parser |> v.optional, "{\"x\":\"  \"}") == Ok(None)
+  assert parse_x(parser, "{\"x\":123}") == x_error("Must be a string")
 }
 
 pub fn trim_rejects_blank_text_when_required_first_test() {
@@ -136,7 +139,13 @@ pub fn int_test() {
   assert parse_x(parser, "{\"x\":42}") == Ok(42)
   assert parse_x(parser, "{\"x\":\"42\"}") == Ok(42)
   assert parse_x(parser, "{\"x\":1.5}") == x_error("Not an int")
+  assert parse_x(parser, "{\"x\":true}") == x_error("Not an int")
+  assert parse_x(parser |> v.required("Required"), "{\"x\":\"  \"}")
+    == x_error("Required")
+  assert parse_x(parser |> v.optional, "{\"x\":\"  \"}") == Ok(None)
   assert parse_form_x(parser, [" 42 "]) == Ok(42)
+  assert parse_form_x(parser, ["42.0"]) == x_error("Not an int")
+  assert parse_form_x(parser, ["1e3"]) == x_error("Not an int")
   assert parse_form_x(parser, ["abc"]) == x_error("Not an int")
 }
 
@@ -155,8 +164,8 @@ pub fn int_accepts_whole_json_floats_test() {
 
 pub fn int_rejects_other_json_floats_test() {
   use number <- list.each([
-    "42.5", "-0.5", "1.0e-3", "9007199254740993.0", "-9007199254740993.0",
-    "1.0e300",
+    "42.5", "-0.5", "1.0e-3", "9007199254740992.0", "-9007199254740992.0",
+    "9007199254740993.0", "-9007199254740993.0", "1.0e300",
   ])
   assert parse_x(v.int("Not an int"), "{\"x\":" <> number <> "}")
     == x_error("Not an int")
@@ -184,8 +193,8 @@ pub fn int_is_never_rounded_test() {
   let parser =
     v.int("Not an int") |> v.try_map("", fn(x) { Ok(int.to_string(x)) })
   use digits <- list.each([
-    "9007199254740992", "9007199254740993", "-9007199254740993",
-    "123456789012345678901234567890",
+    "9007199254740992", "-9007199254740992", "9007199254740993",
+    "-9007199254740993", "123456789012345678901234567890",
   ])
   let expected = case is_javascript() {
     True -> x_error("Not an int")
@@ -200,6 +209,8 @@ pub fn int_is_never_rounded_test() {
 pub fn float_test() {
   let parser = v.float("Not a number")
   assert parse_x(parser, "{\"x\":3.5}") == Ok(3.5)
+  assert parse_x(parser, "{\"x\":\" 3.5 \"}") == Ok(3.5)
+  assert parse_x(parser, "{\"x\":true}") == x_error("Not a number")
   assert parse_form_x(parser, [" 3.5 "]) == Ok(3.5)
   assert parse_form_x(parser, ["free"]) == x_error("Not a number")
 }
@@ -303,6 +314,9 @@ pub fn float_accepts_browser_number_formats_test() {
   let parser = v.float("Not a number")
   assert parse_form_x(parser, [".5"]) == Ok(0.5)
   assert parse_form_x(parser, ["-.5"]) == Ok(-0.5)
+  assert parse_form_x(parser, ["+.5"]) == Ok(0.5)
+  assert parse_form_x(parser, ["+3.5"]) == Ok(3.5)
+  assert parse_form_x(parser, ["+10"]) == Ok(10.0)
   assert parse_form_x(parser, ["1e5"]) == Ok(100_000.0)
   assert parse_form_x(parser, ["1E+2"]) == Ok(100.0)
   assert parse_form_x(parser, ["-1.5e-1"]) == Ok(-0.15)
@@ -312,10 +326,14 @@ pub fn float_rejects_incomplete_numbers_test() {
   let parser = v.float("Not a number")
   let error = x_error("Not a number")
   assert parse_form_x(parser, ["."]) == error
+  assert parse_form_x(parser, ["3."]) == error
   assert parse_form_x(parser, ["-"]) == error
   assert parse_form_x(parser, ["e5"]) == error
   assert parse_form_x(parser, ["1e"]) == error
   assert parse_form_x(parser, ["1e999"]) == error
+  assert parse_form_x(parser, ["Infinity"]) == error
+  assert parse_form_x(parser, ["-Infinity"]) == error
+  assert parse_form_x(parser, ["NaN"]) == error
 }
 
 // ================== bool and checkbox ===================
@@ -337,7 +355,15 @@ pub fn bool_test() {
 pub fn checkbox_test() {
   assert parse_form_x(v.checkbox(), ["on"]) == Ok(True)
   assert parse_form_x(v.checkbox(), []) == Ok(False)
+  assert parse_form_x(v.checkbox(), [""]) == Ok(False)
+  assert parse_form_x(v.checkbox(), [" "]) == Ok(False)
+  assert parse_x(v.checkbox(), "{\"x\":true}") == Ok(True)
+  assert parse_x(v.checkbox(), "{\"x\":false}") == Ok(False)
+  assert parse_x(v.checkbox(), "{}") == Ok(False)
   assert parse_x(v.checkbox(), "{\"x\":null}") == Ok(False)
+  assert parse_x(v.checkbox(), "{\"x\":\"\"}") == Ok(False)
+  assert parse_x(v.checkbox(), "{\"x\":\" \"}") == Ok(False)
+  assert parse_x(v.checkbox(), "{\"x\":1}") == x_error("Must be true or false")
   assert parse_form_x(v.checkbox(), ["maybe"])
     == x_error("Must be true or false")
 }
@@ -520,6 +546,8 @@ pub fn whitespace_form_values_are_not_list_items_test() {
   assert parse_form_x(parser |> v.required("Pick one"), [" "])
     == x_error("Pick one")
   assert parse_form_x(v.list(v.int("Bad")), ["1", " "]) == Ok([1])
+  assert parse_form_x(v.list(v.int("Bad")), ["1", "", " ", "bad", "2"])
+    == Error([ValidationError("x.1", "Bad")])
 }
 
 pub fn whitespace_is_kept_without_trim_test() {
@@ -610,12 +638,49 @@ fn js_map(name: String, value: String) -> Dynamic {
   dynamic.properties([#(dynamic.string(name), dynamic.string(value))])
 }
 
+@external(javascript, "./experimental_test_ffi.mjs", "as_dynamic")
+fn as_dynamic(_value: t) -> Dynamic {
+  dynamic.nil()
+}
+
+@external(javascript, "./experimental_test_ffi.mjs", "non_plain_js_object")
+fn non_plain_js_object(_kind: String) -> Dynamic {
+  dynamic.bit_array(<<1, 2>>)
+}
+
+@external(javascript, "./experimental_test_ffi.mjs", "js_nan")
+fn js_nan() -> Float {
+  0.0
+}
+
 pub fn other_javascript_objects_test() {
   use to_object <- list.each([null_prototype_object, js_map])
   let parser = fn(name) { v.field(name, v.string() |> v.optional, v.success) }
   use name <- list.each(["x", ..inherited_names])
   assert v.parse(parser(name), to_object(name, "a")) == Ok(Some("a"))
   assert v.parse(parser(name), to_object("other", "a")) == Ok(None)
+}
+
+pub fn non_plain_objects_are_rejected_test() {
+  let parser = v.field("city", v.string() |> v.optional, v.success)
+  let expected = Error([ValidationError("", "Must be an object")])
+  assert v.parse(parser, as_dynamic(None)) == expected
+  assert v.parse(parser, as_dynamic(Some("Cork"))) == expected
+  assert v.parse(parser, as_dynamic(Address("Cork", None))) == expected
+  let kinds = ["date", "set", "weak_map", "regexp", "uint8_array", "error"]
+  use kind <- list.each(kinds)
+  assert v.parse(parser, non_plain_js_object(kind)) == expected
+}
+
+pub fn float_min_and_max_reject_nan_test() {
+  case is_javascript() {
+    False -> Nil
+    True -> {
+      let nan = js_nan()
+      assert is.float_min(0.0, "Too small")(nan) == Error("Too small")
+      assert is.float_max(0.0, "Too big")(nan) == Error("Too big")
+    }
+  }
 }
 
 // ================== Nested objects ===================
@@ -641,6 +706,18 @@ pub fn nested_object_test() {
     ])
   assert parse_x(parser, "{}") == x_error("Address required")
   assert parse_x(parser, "{\"x\":1}") == x_error("Must be an object")
+}
+
+pub fn optional_nested_object_test() {
+  let parser = address_parser() |> v.optional
+  assert parse_x(parser, "{}") == Ok(None)
+  assert parse_x(parser, "{\"x\":null}") == Ok(None)
+  assert parse_x(parser, "{\"x\":\"\"}") == Ok(None)
+  assert parse_form_x(parser, []) == Ok(None)
+  assert parse_x(parser, "{\"x\":{\"city\":\"Cork\"}}")
+    == Ok(Some(Address("Cork", None)))
+  assert parse_x(parser, "{\"x\":{}}")
+    == Error([ValidationError("x.city", "City required")])
 }
 
 pub fn object_from_plain_form_value_test() {

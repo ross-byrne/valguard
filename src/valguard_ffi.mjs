@@ -21,8 +21,15 @@ export function is_near_float_range(value) {
   return Number.isFinite(value);
 }
 
+export function is_js_object(data) {
+  if (data === null || typeof data !== "object") return false;
+  if (data instanceof Map) return true;
+  const proto = Object.getPrototypeOf(data);
+  return proto === Object.prototype || proto === null;
+}
+
 export function has_own_field(object, name) {
   // The keys of a map are not properties
-  if (object instanceof Map || object instanceof WeakMap) return object.has(name);
+  if (object instanceof Map) return object.has(name);
   return Object.prototype.hasOwnProperty.call(object, name);
 }

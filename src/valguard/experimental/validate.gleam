@@ -13,6 +13,8 @@
 //// The `uuid_v*` predicates are stricter than those in `valguard/validate`.
 //// They insist on the usual 8-4-4-4-12 layout, so they reject UUIDs with missing
 //// or misplaced dashes, a `urn:uuid:` prefix, or an invalid variant.
+////
+//// This module is experimental: the API may change in future releases.
 
 import gleam/regexp
 import gleam/result
@@ -103,9 +105,7 @@ pub fn string_contains(
 
 /// Fails if the string is not a valid email address.
 pub fn email_is_valid(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) {
-    check_regex(value, utils.email_regex_pattern, message)
-  }
+  check_regex(utils.email_regex_pattern, message)
 }
 
 /// Fails if the string is not a valid RFC3339 date/time.
@@ -121,49 +121,37 @@ pub fn date_is_valid(message: String) -> Predicate(String) {
 /// Fails if the string is not a valid UUID v1, written as 32 hex digits in
 /// groups of 8-4-4-4-12.
 pub fn uuid_v1(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) {
-    check_uuid_version(value, "1", message)
-  }
+  check_uuid_version("1", message)
 }
 
 /// Fails if the string is not a valid UUID v2, written as 32 hex digits in
 /// groups of 8-4-4-4-12.
 pub fn uuid_v2(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) {
-    check_uuid_version(value, "2", message)
-  }
+  check_uuid_version("2", message)
 }
 
 /// Fails if the string is not a valid UUID v3, written as 32 hex digits in
 /// groups of 8-4-4-4-12.
 pub fn uuid_v3(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) {
-    check_uuid_version(value, "3", message)
-  }
+  check_uuid_version("3", message)
 }
 
 /// Fails if the string is not a valid UUID v4, written as 32 hex digits in
 /// groups of 8-4-4-4-12.
 pub fn uuid_v4(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) {
-    check_uuid_version(value, "4", message)
-  }
+  check_uuid_version("4", message)
 }
 
 /// Fails if the string is not a valid UUID v5, written as 32 hex digits in
 /// groups of 8-4-4-4-12.
 pub fn uuid_v5(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) {
-    check_uuid_version(value, "5", message)
-  }
+  check_uuid_version("5", message)
 }
 
 /// Fails if the string is not a valid UUID v7, written as 32 hex digits in
 /// groups of 8-4-4-4-12.
 pub fn uuid_v7(message: String) -> Predicate(String) {
-  fn(value: String) -> Result(Nil, String) {
-    check_uuid_version(value, "7", message)
-  }
+  check_uuid_version("7", message)
 }
 
 // ================== Int predicates ===================
@@ -193,9 +181,9 @@ pub fn int_max(max: Int, message: String) -> Predicate(Int) {
 /// Fails if the float is less than `min`.
 pub fn float_min(min: Float, message: String) -> Predicate(Float) {
   fn(value: Float) -> Result(Nil, String) {
-    case value <. min {
-      True -> Error(message)
-      False -> Ok(Nil)
+    case value >=. min {
+      True -> Ok(Nil)
+      False -> Error(message)
     }
   }
 }
@@ -203,9 +191,9 @@ pub fn float_min(min: Float, message: String) -> Predicate(Float) {
 /// Fails if the float is greater than `max`.
 pub fn float_max(max: Float, message: String) -> Predicate(Float) {
   fn(value: Float) -> Result(Nil, String) {
-    case value >. max {
-      True -> Error(message)
-      False -> Ok(Nil)
+    case value <=. max {
+      True -> Ok(Nil)
+      False -> Error(message)
     }
   }
 }
@@ -237,28 +225,21 @@ pub fn bool_false(message: String) -> Predicate(Bool) {
 /// Matches the text itself because `uuid.from_string` ignores where the dashes
 /// are, and accepts a `urn:uuid:` prefix. The fourth group starts with the
 /// variant, which is the same for all of these versions.
-fn check_uuid_version(
-  value: String,
-  version: String,
-  message: String,
-) -> Result(Nil, String) {
+fn check_uuid_version(version: String, message: String) -> Predicate(String) {
   let pattern =
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"
     <> version
     <> "[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}(?![\\s\\S])"
-  check_regex(value, pattern, message)
+  check_regex(pattern, message)
 }
 
-fn check_regex(
-  value: String,
-  pattern: String,
-  message: String,
-) -> Result(Nil, String) {
-  use re <- result.try(
-    regexp.from_string(pattern) |> result.replace_error(message),
-  )
-  case regexp.check(re, value) {
-    True -> Ok(Nil)
-    False -> Error(message)
+fn check_regex(pattern: String, message: String) -> Predicate(String) {
+  let compiled = regexp.from_string(pattern) |> result.replace_error(message)
+  fn(value: String) -> Result(Nil, String) {
+    use re <- result.try(compiled)
+    case regexp.check(re, value) {
+      True -> Ok(Nil)
+      False -> Error(message)
+    }
   }
 }
